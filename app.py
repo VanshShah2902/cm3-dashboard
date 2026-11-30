@@ -12,7 +12,7 @@ from flask import Flask, request, jsonify, send_file, render_template_string
 from dotenv import load_dotenv
 load_dotenv()
 
-from config import API_SECRET
+from config import API_SECRET, ACCOUNTS, NAME_TO_CM3
 from data_fetch import fetch_meta_spend, fetch_meta_spend_hourly, fetch_shopify_orders, fetch_meta_cvr
 from cm3_engine import build_campaign_dict, process_orders, build_tables, build_delta_tables
 
@@ -373,6 +373,7 @@ tfoot td.num { text-align: right; }
     <button class="tab active" id="tabCm3" onclick="switchTab('cm3')">CM3 Report</button>
     <button class="tab" id="tabDelta" onclick="switchTab('delta')">Delta (Hourly)</button>
     <button class="tab" id="tabCvr" onclick="switchTab('cvr')">CVR</button>
+    <button class="tab" id="tabTop20" onclick="switchTab('top20')">Top 20</button>
   </div>
   <div id="content">
     <div class="loading">
@@ -396,6 +397,7 @@ function switchTab(tab) {
   document.getElementById('tabCm3').classList.toggle('active', tab === 'cm3');
   document.getElementById('tabDelta').classList.toggle('active', tab === 'delta');
   document.getElementById('tabCvr').classList.toggle('active', tab === 'cvr');
+  document.getElementById('tabTop20').classList.toggle('active', tab === 'top20');
   loadCurrent();
 }
 
@@ -405,6 +407,7 @@ async function loadCurrent() {
   if (currentTab === 'cm3') await loadCm3();
   else if (currentTab === 'delta') await loadDelta();
   else if (currentTab === 'cvr') await loadCvr();
+  else if (currentTab === 'top20') await loadTop20();
   isFresh = false;
 }
 
@@ -697,6 +700,80 @@ function deltaGrowthTable(t, slot) {
   return h;
 }
 
+// Top 20
+let top20Account = 'MA1';
+let top20Metric = 'spend';
+
+async function loadTop20() {
+  const el = document.getElementById('content');
+  el.innerHTML = '<div class="loading"><div class="spinner"></div><div class="loading-text">Fetching top 20 campaigns...</div></div>';
+  try {
+    const d = datePick();
+    let url = `/api/top20?account=${top20Account}&metric=${top20Metric}`;
+    if (d) url += `&date=${d}`;
+    if (isFresh) url += '&fresh=1';
+    const r = await fetch(url);
+    const j = await r.json();
+    if (j.error) throw new Error(j.error);
+    renderTop20(j);
+  } catch(e) {
+    document.getElementById('content').innerHTML = `<div class="loading"><div class="loading-text" style="color:var(--red)">Error: ${e.message}</div></div>`;
+  }
+}
+
+function onTop20Change() {
+  top20Account = document.getElementById('top20Acc').value;
+  top20Metric = document.getElementById('top20Met').value;
+  loadTop20();
+}
+
+function renderTop20(d) {
+  const el = document.getElementById('content');
+  const accs = ['MA1','MA2','MA3','MA4','FA1','FA2','FA3','FA4','FA5'];
+
+  let html = '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:20px;padding:14px 18px;background:var(--bg2);border-radius:10px;border:1px solid var(--border)">';
+  html += '<label style="font-weight:600;font-size:0.85rem">Account:</label>';
+  html += '<select id="top20Acc" onchange="onTop20Change()" style="background:var(--bg3);border:1px solid var(--border);color:var(--fg);padding:8px 12px;border-radius:8px;font-size:0.85rem">';
+  for (const a of accs) {
+    html += `<option value="${a}"${a === d.account ? ' selected' : ''}>${a}</option>`;
+  }
+  html += '</select>';
+  html += '<label style="font-weight:600;font-size:0.85rem">Sort By:</label>';
+  html += '<select id="top20Met" onchange="onTop20Change()" style="background:var(--bg3);border:1px solid var(--border);color:var(--fg);padding:8px 12px;border-radius:8px;font-size:0.85rem">';
+  html += `<option value="spend"${d.metric === 'spend' ? ' selected' : ''}>Spend</option>`;
+  html += `<option value="orders"${d.metric === 'orders' ? ' selected' : ''}>Shopify Orders</option>`;
+  html += '</select>';
+  html += `<span style="color:var(--fg2);font-size:0.82rem">${d.date} &bull; ${d.campaigns.length} campaigns</span>`;
+  html += '</div>';
+
+  if (!d.campaigns.length) {
+    html += '<div class="loading"><div class="loading-text">No campaigns for this account.</div></div>';
+    el.innerHTML = html;
+    return;
+  }
+
+  html += '<div class="section"><div class="section-title">Top 20 Campaigns — ' + d.account + ' <span class="badge">' + d.metric + '</span></div>';
+  html += '<div class="tbl-wrap"><table><thead><tr>';
+  html += '<th>#</th><th>Campaign</th><th>IG</th><th class="num">Spend</th><th class="num">Shopify Orders</th><th class="num">Shopify Units</th><th class="num">CPT</th>';
+  html += '</tr></thead><tbody>';
+
+  for (let i = 0; i < d.campaigns.length; i++) {
+    const c = d.campaigns[i];
+    const cpt = c.orders > 0 ? Math.round(c.spend / c.orders) : 0;
+    html += `<tr>`;
+    html += `<td>${i + 1}</td>`;
+    html += `<td style="max-width:400px;overflow:hidden;text-overflow:ellipsis" title="${c.name}">${c.name}</td>`;
+    html += `<td style="color:var(--yellow);font-weight:600">${c.ig}</td>`;
+    html += `<td class="num">₹${F(c.spend)}</td>`;
+    html += `<td class="num" style="color:var(--green);font-weight:600">${c.orders || '—'}</td>`;
+    html += `<td class="num" style="color:var(--green);font-weight:600">${c.units || '—'}</td>`;
+    html += `<td class="num"><b>${cpt ? '₹' + F(cpt) : '—'}</b></td>`;
+    html += '</tr>';
+  }
+  html += '</tbody></table></div></div>';
+  el.innerHTML = html;
+}
+
 // Theme
 function toggleTheme() {
   const root = document.documentElement;
@@ -850,6 +927,80 @@ def api_cm3_excel():
     date_label = date_str or _ist_now().strftime('%Y-%m-%d')
     return send_file(buf, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                      as_attachment=True, download_name=f'CM3_Report_{date_label}.xlsx')
+
+
+@app.route('/api/top20')
+def api_top20():
+    """Top 20 campaigns for a given account, sorted by spend or shopify orders."""
+    import re
+    date_str = request.args.get('date')
+    if date_str:
+        try:
+            datetime.strptime(date_str, '%Y-%m-%d')
+        except ValueError:
+            return jsonify({'error': 'Invalid date format, use YYYY-MM-DD'}), 400
+
+    account = request.args.get('account', 'MA1')
+    metric = request.args.get('metric', 'spend')
+    fresh = request.args.get('fresh') == '1'
+
+    now = _ist_now()
+    if date_str is None:
+        date_str = now.strftime('%Y-%m-%d')
+
+    if fresh:
+        with _shared_lock:
+            _shared.pop(date_str, None)
+
+    try:
+        shared = _get_shared_data(date_str)
+        spend_rows = shared['spend']
+        today_df = shared['today_df']
+
+        short_to_cm3 = {a['short']: a['cm3'] for a in ACCOUNTS}
+        cm3_acc = short_to_cm3.get(account)
+        if not cm3_acc:
+            return jsonify({'error': f'Unknown account: {account}'}), 400
+
+        camp_agg = {}
+        for r in spend_rows:
+            cm3_name = NAME_TO_CM3.get(r['account'], r['account'])
+            if cm3_name != cm3_acc:
+                continue
+            cid = r['campaign_id']
+            if cid not in camp_agg:
+                camp_agg[cid] = {'name': r['campaign_name'], 'id': cid, 'spend': 0.0, 'orders': 0, 'units': 0}
+            camp_agg[cid]['spend'] += r['spend']
+
+        if len(today_df) > 0 and 'cid' in today_df.columns:
+            matched = today_df[today_df['acc'] == cm3_acc]
+            for _, row in matched.iterrows():
+                cid = str(row.get('cid', ''))
+                if cid in camp_agg:
+                    camp_agg[cid]['orders'] += 1
+                    camp_agg[cid]['units'] += int(row.get('units', 1))
+
+        ig_rx = re.compile(r'\bIG\s*[\w]+', re.IGNORECASE)
+        campaigns = list(camp_agg.values())
+        for c in campaigns:
+            c['spend'] = round(c['spend'])
+            m = ig_rx.search(c['name'])
+            c['ig'] = m.group(0).upper() if m else '-'
+
+        sort_key = 'orders' if metric == 'orders' else 'spend'
+        campaigns.sort(key=lambda c: c[sort_key], reverse=True)
+        top = campaigns[:20]
+
+        return jsonify({
+            'date': date_str,
+            'account': account,
+            'metric': metric,
+            'campaigns': top,
+        })
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
 
 
 @app.route('/api/health')
