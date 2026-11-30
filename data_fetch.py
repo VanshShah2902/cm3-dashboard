@@ -98,6 +98,96 @@ def fetch_meta_cvr(date_str):
     return rows
 
 
+def fetch_meta_campaign_insights(date_str, account_short=None):
+    """Fetch campaign-level insights with all metrics for a given date.
+    If account_short is provided, only fetch for that account.
+    """
+    rows = []
+    target_accs = ACCOUNTS
+    if account_short:
+        target_accs = [a for a in ACCOUNTS if a['short'] == account_short]
+
+    for acc in target_accs:
+        aid, token = acc['id'], acc['token']
+        if not aid or not token:
+            continue
+
+        url = (
+            f"{META_API_BASE}/act_{aid}/insights"
+            f"?access_token={token}"
+            f"&level=campaign"
+            f"&fields=campaign_name,campaign_id,spend,impressions,inline_link_clicks,"
+            f"actions,cost_per_action_type,website_purchase_roas"
+            f"&time_range={{\"since\":\"{date_str}\",\"until\":\"{date_str}\"}}"
+            f"&limit=500"
+        )
+
+        while url:
+            try:
+                resp = requests.get(url, timeout=60)
+                data = resp.json()
+            except Exception as e:
+                print(f"  Meta campaign insights {acc['name']}: {e}")
+                break
+
+            if 'error' in data:
+                print(f"  Meta campaign insights {acc['name']} error: {data['error'].get('message', '')}")
+                break
+
+            for r in data.get('data', []):
+                spend = float(r.get('spend', 0))
+                if spend <= 0:
+                    continue
+
+                purchases = 0
+                atc = 0
+                checkouts = 0
+                add_payment = 0
+                for a in r.get('actions', []):
+                    at = a.get('action_type', '')
+                    v = int(a.get('value', 0))
+                    if at == 'offsite_conversion.fb_pixel_purchase':
+                        purchases = v
+                    elif at == 'offsite_conversion.fb_pixel_add_to_cart':
+                        atc = v
+                    elif at == 'offsite_conversion.fb_pixel_initiate_checkout':
+                        checkouts = v
+                    elif at == 'offsite_conversion.fb_pixel_add_payment_info':
+                        add_payment = v
+
+                roas_list = r.get('website_purchase_roas', [])
+                roas = float(roas_list[0].get('value', 0)) if roas_list else 0
+
+                impr = int(r.get('impressions', 0))
+                clicks = int(r.get('inline_link_clicks', 0))
+
+                rows.append({
+                    'account': acc['short'],
+                    'campaign_name': r.get('campaign_name', ''),
+                    'campaign_id': r.get('campaign_id', ''),
+                    'spend': round(spend),
+                    'impressions': impr,
+                    'clicks': clicks,
+                    'purchases': purchases,
+                    'atc': atc,
+                    'checkouts': checkouts,
+                    'add_payment': add_payment,
+                    'roas': round(roas, 2),
+                    'cpm': round(spend / impr * 1000, 1) if impr > 0 else 0,
+                    'cpc': round(spend / clicks, 1) if clicks > 0 else 0,
+                    'ctr': round(clicks / impr * 100, 2) if impr > 0 else 0,
+                    'cvr': round(purchases / clicks * 100, 2) if clicks > 0 else 0,
+                })
+
+            url = data.get('paging', {}).get('next')
+            if url:
+                time.sleep(0.5)
+
+        print(f"  Meta campaign insights: {acc['name']} done")
+
+    return rows
+
+
 def fetch_meta_spend(date_str):
     """Fetch adset-level spend for a given date from all accounts.
     Returns list of dicts: {account, campaign_name, campaign_id, adset_name, adset_id, spend}

@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from config import API_SECRET, ACCOUNTS, NAME_TO_CM3
-from data_fetch import fetch_meta_spend, fetch_meta_spend_hourly, fetch_shopify_orders, fetch_meta_cvr
+from data_fetch import fetch_meta_spend, fetch_meta_spend_hourly, fetch_shopify_orders, fetch_meta_cvr, fetch_meta_campaign_insights
 from cm3_engine import build_campaign_dict, process_orders, build_tables, build_delta_tables
 
 app = Flask(__name__)
@@ -703,71 +703,94 @@ function deltaGrowthTable(t, slot) {
 // Top 20
 let top20Account = 'MA1';
 let top20Metric = 'spend';
+let top20Data = null;
 
 async function loadTop20() {
   const el = document.getElementById('content');
-  el.innerHTML = '<div class="loading"><div class="spinner"></div><div class="loading-text">Fetching top 20 campaigns...</div></div>';
+  el.innerHTML = '<div class="loading"><div class="spinner"></div><div class="loading-text">Fetching campaign data...</div></div>';
   try {
     const d = datePick();
-    let url = `/api/top20?account=${top20Account}&metric=${top20Metric}`;
-    if (d) url += `&date=${d}`;
-    if (isFresh) url += '&fresh=1';
+    let url = '/api/top20';
+    if (d) url += `?date=${d}`;
+    if (isFresh) url += (url.includes('?') ? '&' : '?') + 'fresh=1';
     const r = await fetch(url);
     const j = await r.json();
     if (j.error) throw new Error(j.error);
-    renderTop20(j);
+    top20Data = j;
+    renderTop20();
   } catch(e) {
     document.getElementById('content').innerHTML = `<div class="loading"><div class="loading-text" style="color:var(--red)">Error: ${e.message}</div></div>`;
   }
 }
 
-function onTop20Change() {
+function onTop20AccChange() {
   top20Account = document.getElementById('top20Acc').value;
+  renderTop20();
+}
+function onTop20MetChange() {
   top20Metric = document.getElementById('top20Met').value;
-  loadTop20();
+  renderTop20();
 }
 
-function renderTop20(d) {
+function renderTop20() {
+  if (!top20Data) return;
   const el = document.getElementById('content');
-  const accs = ['MA1','MA2','MA3','MA4','FA1','FA2','FA3','FA4','FA5'];
+  const d = top20Data;
+  const accs = Object.keys(d.accounts).sort();
+  if (!accs.includes(top20Account) && accs.length) top20Account = accs[0];
 
   let html = '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:20px;padding:14px 18px;background:var(--bg2);border-radius:10px;border:1px solid var(--border)">';
   html += '<label style="font-weight:600;font-size:0.85rem">Account:</label>';
-  html += '<select id="top20Acc" onchange="onTop20Change()" style="background:var(--bg3);border:1px solid var(--border);color:var(--fg);padding:8px 12px;border-radius:8px;font-size:0.85rem">';
+  html += '<select id="top20Acc" onchange="onTop20AccChange()" style="background:var(--bg3);border:1px solid var(--border);color:var(--fg);padding:8px 12px;border-radius:8px;font-size:0.85rem">';
   for (const a of accs) {
-    html += `<option value="${a}"${a === d.account ? ' selected' : ''}>${a}</option>`;
+    html += `<option value="${a}"${a === top20Account ? ' selected' : ''}>${a}</option>`;
   }
   html += '</select>';
   html += '<label style="font-weight:600;font-size:0.85rem">Sort By:</label>';
-  html += '<select id="top20Met" onchange="onTop20Change()" style="background:var(--bg3);border:1px solid var(--border);color:var(--fg);padding:8px 12px;border-radius:8px;font-size:0.85rem">';
-  html += `<option value="spend"${d.metric === 'spend' ? ' selected' : ''}>Spend</option>`;
-  html += `<option value="orders"${d.metric === 'orders' ? ' selected' : ''}>Shopify Orders</option>`;
+  html += '<select id="top20Met" onchange="onTop20MetChange()" style="background:var(--bg3);border:1px solid var(--border);color:var(--fg);padding:8px 12px;border-radius:8px;font-size:0.85rem">';
+  html += `<option value="spend"${top20Metric==='spend'?' selected':''}>Spend</option>`;
+  html += `<option value="shopify_orders"${top20Metric==='shopify_orders'?' selected':''}>Shopify Orders</option>`;
+  html += `<option value="purchases"${top20Metric==='purchases'?' selected':''}>Purchases (Meta)</option>`;
+  html += `<option value="impressions"${top20Metric==='impressions'?' selected':''}>Impressions</option>`;
+  html += `<option value="clicks"${top20Metric==='clicks'?' selected':''}>Clicks</option>`;
   html += '</select>';
-  html += `<span style="color:var(--fg2);font-size:0.82rem">${d.date} &bull; ${d.campaigns.length} campaigns</span>`;
+  html += `<span style="color:var(--fg2);font-size:0.82rem">${d.date}</span>`;
   html += '</div>';
 
-  if (!d.campaigns.length) {
-    html += '<div class="loading"><div class="loading-text">No campaigns for this account.</div></div>';
+  const camps = (d.accounts[top20Account] || []).slice();
+  camps.sort((a,b) => (b[top20Metric]||0) - (a[top20Metric]||0));
+  const top = camps.slice(0, 20);
+
+  if (!top.length) {
+    html += '<div class="loading"><div class="loading-text">No campaigns for ' + top20Account + '</div></div>';
     el.innerHTML = html;
     return;
   }
 
-  html += '<div class="section"><div class="section-title">Top 20 Campaigns — ' + d.account + ' <span class="badge">' + d.metric + '</span></div>';
+  html += '<div class="section"><div class="section-title">Top 20 Campaigns — ' + top20Account + ' <span class="badge">' + top20Metric.replace('_',' ') + '</span></div>';
   html += '<div class="tbl-wrap"><table><thead><tr>';
-  html += '<th>#</th><th>Campaign</th><th>IG</th><th class="num">Spend</th><th class="num">Shopify Orders</th><th class="num">Shopify Units</th><th class="num">CPT</th>';
+  html += '<th>#</th><th>Campaign</th><th>IG</th><th class="num">Spend</th><th class="num">Impr</th><th class="num">CPM</th><th class="num">Clicks</th><th class="num">CPC</th><th class="num">CTR</th><th class="num">Purch</th><th class="num">CVR</th><th class="num">ATC</th><th class="num">Checkouts</th><th class="num" style="color:var(--green)">Shop Ord</th><th class="num" style="color:var(--green)">Shop Units</th><th class="num">CPT</th>';
   html += '</tr></thead><tbody>';
 
-  for (let i = 0; i < d.campaigns.length; i++) {
-    const c = d.campaigns[i];
-    const cpt = c.orders > 0 ? Math.round(c.spend / c.orders) : 0;
-    html += `<tr>`;
-    html += `<td>${i + 1}</td>`;
-    html += `<td style="max-width:400px;overflow:hidden;text-overflow:ellipsis" title="${c.name}">${c.name}</td>`;
+  for (let i = 0; i < top.length; i++) {
+    const c = top[i];
+    html += '<tr>';
+    html += `<td>${i+1}</td>`;
+    html += `<td style="max-width:350px;overflow:hidden;text-overflow:ellipsis" title="${c.name}">${c.name}</td>`;
     html += `<td style="color:var(--yellow);font-weight:600">${c.ig}</td>`;
     html += `<td class="num">₹${F(c.spend)}</td>`;
-    html += `<td class="num" style="color:var(--green);font-weight:600">${c.orders || '—'}</td>`;
-    html += `<td class="num" style="color:var(--green);font-weight:600">${c.units || '—'}</td>`;
-    html += `<td class="num"><b>${cpt ? '₹' + F(cpt) : '—'}</b></td>`;
+    html += `<td class="num">${F(c.impressions)}</td>`;
+    html += `<td class="num">${c.cpm||'—'}</td>`;
+    html += `<td class="num">${F(c.clicks)}</td>`;
+    html += `<td class="num">${c.cpc||'—'}</td>`;
+    html += `<td class="num">${c.ctr?c.ctr+'%':'—'}</td>`;
+    html += `<td class="num">${c.purchases||'—'}</td>`;
+    html += `<td class="num">${c.cvr?c.cvr+'%':'—'}</td>`;
+    html += `<td class="num">${c.atc||'—'}</td>`;
+    html += `<td class="num">${c.checkouts||'—'}</td>`;
+    html += `<td class="num" style="color:var(--green);font-weight:600">${c.shopify_orders||'—'}</td>`;
+    html += `<td class="num" style="color:var(--green);font-weight:600">${c.shopify_units||'—'}</td>`;
+    html += `<td class="num"><b>${c.cpt?'₹'+F(c.cpt):'—'}</b></td>`;
     html += '</tr>';
   }
   html += '</tbody></table></div></div>';
@@ -931,7 +954,7 @@ def api_cm3_excel():
 
 @app.route('/api/top20')
 def api_top20():
-    """Top 20 campaigns for a given account, sorted by spend or shopify orders."""
+    """All campaigns with full metrics for a date. Sorting is done client-side."""
     import re
     date_str = request.args.get('date')
     if date_str:
@@ -940,63 +963,86 @@ def api_top20():
         except ValueError:
             return jsonify({'error': 'Invalid date format, use YYYY-MM-DD'}), 400
 
-    account = request.args.get('account', 'MA1')
-    metric = request.args.get('metric', 'spend')
     fresh = request.args.get('fresh') == '1'
-
     now = _ist_now()
     if date_str is None:
         date_str = now.strftime('%Y-%m-%d')
 
-    if fresh:
-        with _shared_lock:
-            _shared.pop(date_str, None)
+    cache_key = f"top20_{date_str}"
+    if not fresh:
+        with _cache_lock:
+            cached = _cache.get(cache_key)
+            if cached and (time.time() - cached['ts']) < 90:
+                return jsonify(cached['data'])
 
     try:
+        insights = fetch_meta_campaign_insights(date_str)
+
         shared = _get_shared_data(date_str)
-        spend_rows = shared['spend']
         today_df = shared['today_df']
 
-        short_to_cm3 = {a['short']: a['cm3'] for a in ACCOUNTS}
-        cm3_acc = short_to_cm3.get(account)
-        if not cm3_acc:
-            return jsonify({'error': f'Unknown account: {account}'}), 400
-
-        camp_agg = {}
-        for r in spend_rows:
-            cm3_name = NAME_TO_CM3.get(r['account'], r['account'])
-            if cm3_name != cm3_acc:
-                continue
-            cid = r['campaign_id']
-            if cid not in camp_agg:
-                camp_agg[cid] = {'name': r['campaign_name'], 'id': cid, 'spend': 0.0, 'orders': 0, 'units': 0}
-            camp_agg[cid]['spend'] += r['spend']
-
-        if len(today_df) > 0 and 'cid' in today_df.columns:
-            matched = today_df[today_df['acc'] == cm3_acc]
-            for _, row in matched.iterrows():
-                cid = str(row.get('cid', ''))
-                if cid in camp_agg:
-                    camp_agg[cid]['orders'] += 1
-                    camp_agg[cid]['units'] += int(row.get('units', 1))
-
         ig_rx = re.compile(r'\bIG\s*[\w]+', re.IGNORECASE)
-        campaigns = list(camp_agg.values())
-        for c in campaigns:
-            c['spend'] = round(c['spend'])
-            m = ig_rx.search(c['name'])
-            c['ig'] = m.group(0).upper() if m else '-'
 
-        sort_key = 'orders' if metric == 'orders' else 'spend'
-        campaigns.sort(key=lambda c: c[sort_key], reverse=True)
-        top = campaigns[:20]
+        by_acc = {}
+        for r in insights:
+            acc = r['account']
+            if acc not in by_acc:
+                by_acc[acc] = {}
+            cid = r['campaign_id']
+            if cid not in by_acc[acc]:
+                by_acc[acc][cid] = {
+                    'name': r['campaign_name'], 'id': cid,
+                    'spend': 0, 'impressions': 0, 'clicks': 0, 'purchases': 0,
+                    'atc': 0, 'checkouts': 0, 'add_payment': 0,
+                    'roas': 0, 'shopify_orders': 0, 'shopify_units': 0,
+                }
+            c = by_acc[acc][cid]
+            c['spend'] += r['spend']
+            c['impressions'] += r['impressions']
+            c['clicks'] += r['clicks']
+            c['purchases'] += r['purchases']
+            c['atc'] += r['atc']
+            c['checkouts'] += r['checkouts']
+            c['add_payment'] += r['add_payment']
 
-        return jsonify({
-            'date': date_str,
-            'account': account,
-            'metric': metric,
-            'campaigns': top,
-        })
+        short_to_cm3 = {a['short']: a['cm3'] for a in ACCOUNTS}
+        cm3_to_short = {a['cm3']: a['short'] for a in ACCOUNTS}
+
+        if len(today_df) > 0 and 'cid' in today_df.columns and 'acc' in today_df.columns:
+            for _, row in today_df.iterrows():
+                cm3_acc = row.get('acc', '')
+                short = cm3_to_short.get(cm3_acc)
+                if not short or short not in by_acc:
+                    continue
+                cid = str(row.get('cid', ''))
+                if cid in by_acc[short]:
+                    by_acc[short][cid]['shopify_orders'] += 1
+                    by_acc[short][cid]['shopify_units'] += int(row.get('units', 1))
+
+        result = {}
+        for acc, camps in by_acc.items():
+            camp_list = []
+            for c in camps.values():
+                impr = c['impressions']
+                clicks = c['clicks']
+                purch = c['purchases']
+                spend = c['spend']
+                c['cpm'] = round(spend / impr * 1000, 1) if impr > 0 else 0
+                c['cpc'] = round(spend / clicks, 1) if clicks > 0 else 0
+                c['ctr'] = round(clicks / impr * 100, 2) if impr > 0 else 0
+                c['cvr'] = round(purch / clicks * 100, 2) if clicks > 0 else 0
+                c['cpt'] = round(spend / c['shopify_orders']) if c['shopify_orders'] > 0 else 0
+                c['roas'] = round(spend / purch, 1) if purch > 0 else 0
+                m = ig_rx.search(c['name'])
+                c['ig'] = m.group(0).upper() if m else '-'
+                camp_list.append(c)
+            result[acc] = camp_list
+
+        resp_data = {'date': date_str, 'accounts': result}
+        with _cache_lock:
+            _cache[cache_key] = {'data': resp_data, 'ts': time.time()}
+
+        return jsonify(resp_data)
     except Exception as e:
         import traceback
         traceback.print_exc()
