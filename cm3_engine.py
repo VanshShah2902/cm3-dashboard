@@ -595,6 +595,40 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
             'growth': pct,
         })
 
+    # Table 7: State-wise Growth
+    def state_units(d, st_code):
+        if len(d) == 0:
+            return 0
+        if st_code is None:
+            return int(d.units.sum())
+        return int(d[d.state == st_code].units.sum())
+
+    state_growth_rows = []
+    for st in STATE_ORDER:
+        u_yest = state_units(sc, st)
+        u_today = state_units(tc, st)
+        if u_yest == 0 and u_today == 0:
+            continue
+        if u_yest > 0:
+            pct = f"{(u_today - u_yest) / u_yest * 100:+.1f}%"
+        else:
+            pct = f"0 → {u_today}" if u_today else "0.0%"
+        label = STATE_LABELS.get(st, st)
+        state_growth_rows.append({
+            'state': label,
+            'units_yest': u_yest,
+            'units_today': u_today,
+            'growth': pct,
+        })
+    # Overall row
+    su_yest = state_units(sc, None)
+    su_today = state_units(tc, None)
+    if su_yest > 0:
+        su_pct = f"{(su_today - su_yest) / su_yest * 100:+.1f}%"
+    else:
+        su_pct = f"0 → {su_today}" if su_today else "0.0%"
+    state_growth_rows.append({'state': 'Overall', 'units_yest': su_yest, 'units_today': su_today, 'growth': su_pct})
+
     # Table 6: Hour-by-Hour
     def hour_label(h):
         a = h % 12 or 12
@@ -674,4 +708,5 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
         'table4': {'rows': acc_rows, 'totals': acc_tot},
         'table5': {'rows': growth_rows},
         'table6': {'rows': hourly_rows, 'totals': hourly_tot},
+        'table7': {'rows': state_growth_rows},
     }

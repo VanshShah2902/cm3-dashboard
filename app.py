@@ -530,8 +530,10 @@ function render(d) {
   html += stateTable(d.table3);
   // Table 4: Account Summary
   html += accountTable(d.table4);
-  // Table 5: Growth
+  // Table 5: Account Growth
   html += growthTable(d.table5, d.today_label, d.yest_label);
+  // Table 7: State Growth
+  if (d.table7) html += stateGrowthTable(d.table7, d.today_label, d.yest_label);
   // Table 6: Hourly
   html += hourlyTable(d.table6, d.today_label, d.yest_label);
 
@@ -583,6 +585,19 @@ function growthTable(t, today, yest) {
     const cls = r.growth.startsWith('+') ? 'up' : r.growth.startsWith('-') ? 'down' : 'even';
     const bold = r.account === 'Overall' ? 'font-weight:700' : '';
     h += `<tr style="${bold}"><td>${r.account}</td><td class="num">${r.units_yest}</td><td class="num">${r.units_today}</td><td class="num ${cls}">${r.growth}</td></tr>`;
+  }
+  h += '</tbody></table></div></div>';
+  return h;
+}
+
+function stateGrowthTable(t, today, yest) {
+  if (!t.rows.length) return '';
+  let h = '<div class="section"><div class="section-title">State Growth (Core Units)</div>';
+  h += `<div class="tbl-wrap"><table><thead><tr><th>State</th><th class="num">${yest}</th><th class="num">${today}</th><th class="num">Growth</th></tr></thead><tbody>`;
+  for (const r of t.rows) {
+    const cls = r.growth.startsWith('+') ? 'up' : r.growth.startsWith('-') ? 'down' : 'even';
+    const bold = r.state === 'Overall' ? 'font-weight:700' : '';
+    h += `<tr style="${bold}"><td>${r.state}</td><td class="num">${r.units_yest}</td><td class="num">${r.units_today}</td><td class="num ${cls}">${r.growth}</td></tr>`;
   }
   h += '</tbody></table></div></div>';
   return h;
