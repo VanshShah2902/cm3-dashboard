@@ -534,9 +534,9 @@ function render(d, which) {
   html += `<div class="stat-card"><div class="label">Last Order</div><div class="value">${h.till}</div></div>`;
   html += `<div class="stat-card"><div class="label">${label} Orders</div><div class="value">${F(t.o)}</div></div>`;
   html += `<div class="stat-card"><div class="label">${label} Units</div><div class="value">${F(t.u)}</div></div>`;
-  html += `<div class="stat-card"><div class="label">${label} CPT</div><div class="value">₹${F(t.cpt)}</div></div>`;
-  html += `<div class="stat-card"><div class="label">${label} Spend</div><div class="value">₹${F(Math.round(t.s))}</div></div>`;
-  html += `<div class="stat-card"><div class="label">Total Spend (all)</div><div class="value">₹${F(h.spend_total)}</div></div>`;
+  html += `<div class="stat-card"><div class="label">${label} CPT</div><div class="value">${F(t.cpt)}</div></div>`;
+  html += `<div class="stat-card"><div class="label">${label} Spend</div><div class="value">${F(Math.round(t.s))}</div></div>`;
+  html += `<div class="stat-card"><div class="label">Total Spend (all)</div><div class="value">${F(h.spend_total)}</div></div>`;
   html += '</div>';
 
   html += matrixTable(s.matrix, s.title);
@@ -560,10 +560,10 @@ function matrixTable(t, title) {
   h += '<th>Segment</th><th class="num">Orders</th><th class="num">Units</th><th class="num">CPT</th><th class="num">Gross</th><th class="num">Raw Spend</th><th>Account</th>';
   h += '</tr></thead><tbody>';
   for (const r of t.rows) {
-    h += `<tr><td>${r.segment}</td><td class="num">${r.orders}</td><td class="num">${r.units}</td><td class="num"><b>₹${F(r.cpt)}</b></td><td class="num">₹${F(r.gross)}</td><td class="num">₹${F(r.raw_spend)}</td><td>${r.account}</td></tr>`;
+    h += `<tr><td>${r.segment}</td><td class="num">${r.orders}</td><td class="num">${r.units}</td><td class="num"><b>${F(r.cpt)}</b></td><td class="num">${F(r.gross)}</td><td class="num">${F(r.raw_spend)}</td><td>${r.account}</td></tr>`;
   }
   h += '</tbody><tfoot><tr>';
-  h += `<td><b>Total</b></td><td class="num">${t.totals.o}</td><td class="num">${t.totals.u}</td><td class="num"><b>₹${F(t.totals.cpt)}</b></td><td class="num">₹${F(Math.round(t.totals.g))}</td><td class="num">₹${F(Math.round(t.totals.s))}</td><td></td>`;
+  h += `<td><b>Total</b></td><td class="num">${t.totals.o}</td><td class="num">${t.totals.u}</td><td class="num"><b>${F(t.totals.cpt)}</b></td><td class="num">${F(Math.round(t.totals.g))}</td><td class="num">${F(Math.round(t.totals.s))}</td><td></td>`;
   h += '</tr></tfoot></table></div></div>';
   return h;
 }
@@ -573,9 +573,9 @@ function stateTable(t, label) {
   let h = '<div class="section"><div class="section-title">State Summary (' + label + ') <span class="badge">' + t.totals.units + ' units</span></div>';
   h += '<div class="tbl-wrap"><table><thead><tr><th>#</th><th>State</th><th class="num">Orders</th><th class="num">Units</th><th class="num">CPT</th><th class="num">Gross</th><th class="num">Spend</th></tr></thead><tbody>';
   for (const r of t.rows) {
-    h += `<tr><td>${r.rank}</td><td>${r.state}</td><td class="num">${r.orders}</td><td class="num">${r.units}</td><td class="num"><b>₹${F(r.cpt)}</b></td><td class="num">₹${F(r.gross)}</td><td class="num">₹${F(r.raw_spend)}</td></tr>`;
+    h += `<tr><td>${r.rank}</td><td>${r.state}</td><td class="num">${r.orders}</td><td class="num">${r.units}</td><td class="num"><b>${F(r.cpt)}</b></td><td class="num">${F(r.gross)}</td><td class="num">${F(r.raw_spend)}</td></tr>`;
   }
-  h += `</tbody><tfoot><tr><td></td><td><b>Total</b></td><td class="num">${t.totals.orders}</td><td class="num">${t.totals.units}</td><td class="num"><b>₹${F(t.totals.cpt)}</b></td><td class="num">₹${F(Math.round(t.totals.gross))}</td><td class="num">₹${F(Math.round(t.totals.raw_spend))}</td></tr></tfoot></table></div></div>`;
+  h += `</tbody><tfoot><tr><td></td><td><b>Total</b></td><td class="num">${t.totals.orders}</td><td class="num">${t.totals.units}</td><td class="num"><b>${F(t.totals.cpt)}</b></td><td class="num">${F(Math.round(t.totals.gross))}</td><td class="num">${F(Math.round(t.totals.raw_spend))}</td></tr></tfoot></table></div></div>`;
   return h;
 }
 
@@ -584,9 +584,9 @@ function accountTable(t, label) {
   let h = '<div class="section"><div class="section-title">Account Summary (' + label + ') <span class="badge">' + t.totals.units + ' units</span></div>';
   h += '<div class="tbl-wrap"><table><thead><tr><th>Account</th><th class="num">Orders</th><th class="num">Units</th><th class="num">CPT</th><th class="num">Gross</th><th class="num">Spend</th></tr></thead><tbody>';
   for (const r of t.rows) {
-    h += `<tr><td>${r.account}</td><td class="num">${r.orders}</td><td class="num">${r.units}</td><td class="num"><b>₹${F(r.cpt)}</b></td><td class="num">₹${F(r.gross)}</td><td class="num">₹${F(r.raw_spend)}</td></tr>`;
+    h += `<tr><td>${r.account}</td><td class="num">${r.orders}</td><td class="num">${r.units}</td><td class="num"><b>${F(r.cpt)}</b></td><td class="num">${F(r.gross)}</td><td class="num">${F(r.raw_spend)}</td></tr>`;
   }
-  h += `</tbody><tfoot><tr><td><b>Total</b></td><td class="num">${t.totals.orders}</td><td class="num">${t.totals.units}</td><td class="num"><b>₹${F(t.totals.cpt)}</b></td><td class="num">₹${F(Math.round(t.totals.gross))}</td><td class="num">₹${F(Math.round(t.totals.raw_spend))}</td></tr></tfoot></table></div></div>`;
+  h += `</tbody><tfoot><tr><td><b>Total</b></td><td class="num">${t.totals.orders}</td><td class="num">${t.totals.units}</td><td class="num"><b>${F(t.totals.cpt)}</b></td><td class="num">${F(Math.round(t.totals.gross))}</td><td class="num">${F(Math.round(t.totals.raw_spend))}</td></tr></tfoot></table></div></div>`;
   return h;
 }
 
@@ -673,7 +673,7 @@ function renderOneSlot(slot) {
   const totalSpend = Math.round(t1.totals.s + (t2.totals.s || 0));
   const totalOrders = t1.totals.o + (t2.totals.o || 0);
 
-  let html = `<div class="slot-header"><span>${slot.slot}</span><span class="slot-stats">${totalOrders} ord &middot; ${totalUnits} u &middot; ₹${F(totalSpend)}</span></div>`;
+  let html = `<div class="slot-header"><span>${slot.slot}</span><span class="slot-stats">${totalOrders} ord &middot; ${totalUnits} u &middot; ${F(totalSpend)}</span></div>`;
   html += matrixTable(slot.table1, 'Arjuna Tea — ' + slot.slot);
   html += matrixTable(slot.table2, 'Black Leaf — ' + slot.slot);
   html += deltaStateTable(slot.table3, slot.slot);
@@ -699,9 +699,9 @@ function deltaStateTable(t, slot) {
   let h = '<div class="section"><div class="section-title">State Summary (Core) — ' + slot + ' <span class="badge">' + t.totals.units + ' units</span></div>';
   h += '<div class="tbl-wrap"><table><thead><tr><th>#</th><th>State</th><th class="num">Orders</th><th class="num">Units</th><th class="num">CPT</th><th class="num">Gross</th><th class="num">Spend</th></tr></thead><tbody>';
   for (const r of t.rows) {
-    h += `<tr><td>${r.rank}</td><td>${r.state}</td><td class="num">${r.orders}</td><td class="num">${r.units}</td><td class="num"><b>₹${F(r.cpt)}</b></td><td class="num">₹${F(r.gross)}</td><td class="num">₹${F(r.raw_spend)}</td></tr>`;
+    h += `<tr><td>${r.rank}</td><td>${r.state}</td><td class="num">${r.orders}</td><td class="num">${r.units}</td><td class="num"><b>${F(r.cpt)}</b></td><td class="num">${F(r.gross)}</td><td class="num">${F(r.raw_spend)}</td></tr>`;
   }
-  h += `</tbody><tfoot><tr><td></td><td><b>Total</b></td><td class="num">${t.totals.orders}</td><td class="num">${t.totals.units}</td><td class="num"><b>₹${F(t.totals.cpt)}</b></td><td class="num">₹${F(Math.round(t.totals.gross))}</td><td class="num">₹${F(Math.round(t.totals.raw_spend))}</td></tr></tfoot></table></div></div>`;
+  h += `</tbody><tfoot><tr><td></td><td><b>Total</b></td><td class="num">${t.totals.orders}</td><td class="num">${t.totals.units}</td><td class="num"><b>${F(t.totals.cpt)}</b></td><td class="num">${F(Math.round(t.totals.gross))}</td><td class="num">${F(Math.round(t.totals.raw_spend))}</td></tr></tfoot></table></div></div>`;
   return h;
 }
 
@@ -710,9 +710,9 @@ function deltaAccTable(t, slot) {
   let h = '<div class="section"><div class="section-title">Account Summary (Core) — ' + slot + ' <span class="badge">' + t.totals.units + ' units</span></div>';
   h += '<div class="tbl-wrap"><table><thead><tr><th>Account</th><th class="num">Orders</th><th class="num">Units</th><th class="num">CPT</th><th class="num">Gross</th><th class="num">Spend</th></tr></thead><tbody>';
   for (const r of t.rows) {
-    h += `<tr><td>${r.account}</td><td class="num">${r.orders}</td><td class="num">${r.units}</td><td class="num"><b>₹${F(r.cpt)}</b></td><td class="num">₹${F(r.gross)}</td><td class="num">₹${F(r.raw_spend)}</td></tr>`;
+    h += `<tr><td>${r.account}</td><td class="num">${r.orders}</td><td class="num">${r.units}</td><td class="num"><b>${F(r.cpt)}</b></td><td class="num">${F(r.gross)}</td><td class="num">${F(r.raw_spend)}</td></tr>`;
   }
-  h += `</tbody><tfoot><tr><td><b>Total</b></td><td class="num">${t.totals.orders}</td><td class="num">${t.totals.units}</td><td class="num"><b>₹${F(t.totals.cpt)}</b></td><td class="num">₹${F(Math.round(t.totals.gross))}</td><td class="num">₹${F(Math.round(t.totals.raw_spend))}</td></tr></tfoot></table></div></div>`;
+  h += `</tbody><tfoot><tr><td><b>Total</b></td><td class="num">${t.totals.orders}</td><td class="num">${t.totals.units}</td><td class="num"><b>${F(t.totals.cpt)}</b></td><td class="num">${F(Math.round(t.totals.gross))}</td><td class="num">${F(Math.round(t.totals.raw_spend))}</td></tr></tfoot></table></div></div>`;
   return h;
 }
 
@@ -806,7 +806,7 @@ function renderTop20() {
     html += `<td>${i+1}</td>`;
     html += `<td style="max-width:350px;overflow:hidden;text-overflow:ellipsis" title="${c.name}">${c.name}</td>`;
     html += `<td style="color:var(--yellow);font-weight:600">${c.ig}</td>`;
-    html += `<td class="num">₹${F(c.spend)}</td>`;
+    html += `<td class="num">${F(c.spend)}</td>`;
     html += `<td class="num">${F(c.impressions)}</td>`;
     html += `<td class="num">${c.cpm||'—'}</td>`;
     html += `<td class="num">${F(c.clicks)}</td>`;
@@ -818,7 +818,7 @@ function renderTop20() {
     html += `<td class="num">${c.checkouts||'—'}</td>`;
     html += `<td class="num" style="color:var(--green);font-weight:600">${c.shopify_orders||'—'}</td>`;
     html += `<td class="num" style="color:var(--green);font-weight:600">${c.shopify_units||'—'}</td>`;
-    html += `<td class="num"><b>${c.cpt?'₹'+F(c.cpt):'—'}</b></td>`;
+    html += `<td class="num"><b>${c.cpt?F(c.cpt):'—'}</b></td>`;
     html += '</tr>';
   }
   html += '</tbody></table></div></div>';
