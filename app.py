@@ -126,115 +126,105 @@ def get_delta(date_str=None, fresh=False):
     return data
 
 
-def _run_cvr(date_str=None):
-    now = _ist_now()
-    if date_str is None:
-        date_str = now.strftime('%Y-%m-%d')
-    yest_str = (datetime.strptime(date_str, '%Y-%m-%d') - timedelta(days=1)).strftime('%Y-%m-%d')
+CVR_MAX_DATES = 3
 
-    print(f"[CVR] Fetching Meta CVR for {date_str} and {yest_str}...")
-    today_cvr = fetch_meta_cvr(date_str)
-    yest_cvr = fetch_meta_cvr(yest_str)
 
-    shared = _get_shared_data(date_str)
-    today_df = shared['today_df']
+def _cvr_one_day(date_str):
+    """Per-account CVR inputs for a single date.
 
-    yest_orders = fetch_shopify_orders(yest_str)
-    yest_campaigns = build_campaign_dict(fetch_meta_spend(yest_str))
-    yest_df = process_orders(yest_orders, yest_campaigns, yest_str)
+    Shopify order counts come from _get_shared_data, which is cached per
+    date and shared with the AT/MT tab, so only the account-level CVR call
+    is extra work here.
+    """
+    from config import CM3_TO_SHORT
 
-    from config import NAME_TO_SHORT
-    today_by_acc = {}
-    for r in today_cvr:
-        today_by_acc[r['short']] = r
-    yest_by_acc = {}
-    for r in yest_cvr:
-        yest_by_acc[r['short']] = r
+    cvr = fetch_meta_cvr(date_str)
+    df = _get_shared_data(date_str)['today_df']
 
-    shopify_today_acc = {}
-    shopify_yest_acc = {}
-    if len(today_df) > 0:
-        from config import CM3_TO_SHORT
-        for acc, grp in today_df.groupby('acc'):
-            short = CM3_TO_SHORT.get(acc, acc)
-            shopify_today_acc[short] = len(grp)
-    if len(yest_df) > 0:
-        from config import CM3_TO_SHORT
-        for acc, grp in yest_df.groupby('acc'):
-            short = CM3_TO_SHORT.get(acc, acc)
-            shopify_yest_acc[short] = len(grp)
+    orders_by_acc = {}
+    if len(df) > 0:
+        for acc, grp in df.groupby('acc'):
+            orders_by_acc[CM3_TO_SHORT.get(acc, acc)] = len(grp)
+
+    return {'by_acc': {r['short']: r for r in cvr}, 'orders': orders_by_acc}
+
+
+def _run_cvr(dates):
+    """CVR per account across 1-3 dates, oldest first."""
+    print(f"[CVR] Fetching Meta CVR for {', '.join(dates)}...")
+    days = [_cvr_one_day(d) for d in dates]
 
     acc_order = ['MA1', 'MA2', 'MA3', 'MA4', 'FA1', 'FA2', 'FA3', 'FA4', 'FA5']
     rows = []
-    tot_y = {'clicks': 0, 'purch': 0, 'orders': 0}
-    tot_t = {'clicks': 0, 'purch': 0, 'orders': 0}
+    tots = [{'clicks': 0, 'purch': 0, 'orders': 0, 'spend': 0} for _ in dates]
+
+    def _cell(clicks, purch, orders, spend):
+        return {
+            'clicks': clicks, 'purch': purch, 'orders': orders,
+            'panel': round(purch / clicks * 100, 2) if clicks > 0 else 0,
+            'real': round(orders / clicks * 100, 2) if clicks > 0 else 0,
+            'spend': round(spend),
+        }
 
     for short in acc_order:
-        y = yest_by_acc.get(short, {})
-        t = today_by_acc.get(short, {})
-        y_clicks = y.get('link_clicks', 0)
-        y_purch = y.get('purchases', 0)
-        y_orders = shopify_yest_acc.get(short, 0)
-        t_clicks = t.get('link_clicks', 0)
-        t_purch = t.get('purchases', 0)
-        t_orders = shopify_today_acc.get(short, 0)
+        cells = []
+        has_data = False
+        for day in days:
+            a = day['by_acc'].get(short, {})
+            clicks = a.get('link_clicks', 0)
+            purch = a.get('purchases', 0)
+            orders = day['orders'].get(short, 0)
+            if clicks or purch:
+                has_data = True
+            cells.append(_cell(clicks, purch, orders, a.get('spend', 0)))
 
-        if y_clicks == 0 and t_clicks == 0 and y_purch == 0 and t_purch == 0:
+        if not has_data:
             continue
 
-        y_real = round(y_purch / y_clicks * 100, 2) if y_clicks > 0 else 0
-        y_final = round(y_orders / y_clicks * 100, 2) if y_clicks > 0 else 0
-        t_real = round(t_purch / t_clicks * 100, 2) if t_clicks > 0 else 0
-        t_final = round(t_orders / t_clicks * 100, 2) if t_clicks > 0 else 0
+        rows.append({'account': short, 'cells': cells})
+        for i, c in enumerate(cells):
+            tots[i]['clicks'] += c['clicks']
+            tots[i]['purch'] += c['purch']
+            tots[i]['orders'] += c['orders']
+            tots[i]['spend'] += c['spend']
 
-        rows.append({
-            'account': short,
-            'y_clicks': y_clicks, 'y_purch': y_purch, 'y_orders': y_orders,
-            'y_real': y_real, 'y_final': y_final,
-            't_clicks': t_clicks, 't_purch': t_purch, 't_orders': t_orders,
-            't_real': t_real, 't_final': t_final,
-            'y_spend': round(y.get('spend', 0)), 't_spend': round(t.get('spend', 0)),
-        })
-        tot_y['clicks'] += y_clicks; tot_y['purch'] += y_purch; tot_y['orders'] += y_orders
-        tot_t['clicks'] += t_clicks; tot_t['purch'] += t_purch; tot_t['orders'] += t_orders
+    totals = [_cell(t['clicks'], t['purch'], t['orders'], t['spend']) for t in tots]
 
-    totals = {
-        'y_clicks': tot_y['clicks'], 'y_purch': tot_y['purch'], 'y_orders': tot_y['orders'],
-        'y_real': round(tot_y['purch'] / tot_y['clicks'] * 100, 2) if tot_y['clicks'] > 0 else 0,
-        'y_final': round(tot_y['orders'] / tot_y['clicks'] * 100, 2) if tot_y['clicks'] > 0 else 0,
-        't_clicks': tot_t['clicks'], 't_purch': tot_t['purch'], 't_orders': tot_t['orders'],
-        't_real': round(tot_t['purch'] / tot_t['clicks'] * 100, 2) if tot_t['clicks'] > 0 else 0,
-        't_final': round(tot_t['orders'] / tot_t['clicks'] * 100, 2) if tot_t['clicks'] > 0 else 0,
-    }
-
-    today_dt = datetime.strptime(date_str, '%Y-%m-%d')
-    yest_dt = datetime.strptime(yest_str, '%Y-%m-%d')
+    def _label(d):
+        dt = datetime.strptime(d, '%Y-%m-%d')
+        return f"{dt.day} {dt.strftime('%b')}"
 
     return {
-        'rows': rows, 'totals': totals,
-        'today_label': f"{today_dt.day} {today_dt.strftime('%b')}",
-        'yest_label': f"{yest_dt.day} {yest_dt.strftime('%b')}",
-        'date': date_str,
+        'dates': [{'date': d, 'label': _label(d)} for d in dates],
+        'rows': rows,
+        'totals': totals,
     }
 
 
-def get_cvr(date_str=None, fresh=False):
+def get_cvr(dates=None, fresh=False):
+    """CVR for a list of dates (defaults to yesterday + today)."""
     now = _ist_now()
-    if date_str is None:
-        date_str = now.strftime('%Y-%m-%d')
+    if not dates:
+        today = now.strftime('%Y-%m-%d')
+        yest = (now - timedelta(days=1)).strftime('%Y-%m-%d')
+        dates = [yest, today]
+
+    # Oldest first, de-duplicated, capped
+    dates = sorted(dict.fromkeys(dates))[:CVR_MAX_DATES]
 
     if fresh:
         with _shared_lock:
-            _shared.pop(date_str, None)
+            for d in dates:
+                _shared.pop(d, None)
 
-    cache_key = f"cvr_{date_str}"
+    cache_key = 'cvr_' + ','.join(dates)
     if not fresh:
         with _cache_lock:
             cached = _cache.get(cache_key)
             if cached and (time.time() - cached['ts']) < 90:
                 return cached['data']
 
-    data = _run_cvr(date_str)
+    data = _run_cvr(dates)
     with _cache_lock:
         _cache[cache_key] = {'data': data, 'ts': time.time()}
     return data
@@ -287,6 +277,9 @@ body { background: var(--bg); color: var(--fg); min-height: 100vh; }
 .header h1 span { color: var(--accent); }
 .header-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .date-pick { background: var(--bg3); border: 1px solid var(--border); color: var(--fg); padding: 6px 12px; border-radius: 8px; font-size: 0.85rem; }
+.cvr-picker { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; padding: 4px 0 2px; }
+.cvr-picker label { display: flex; flex-direction: column; gap: 4px; font-size: 0.75rem; color: var(--fg2); font-weight: 600; }
+.cvr-warn { margin-top: 8px; font-size: 0.8rem; color: var(--red); }
 .btn { padding: 8px 16px; border-radius: 8px; border: none; cursor: pointer; font-size: 0.85rem; font-weight: 600; transition: all 0.2s; }
 .btn-primary { background: var(--accent); color: #fff; }
 .btn-primary:hover { background: var(--accent2); }
@@ -405,6 +398,12 @@ function switchTab(tab) {
 
 let isFresh = false;
 
+// A tab's fetch can outlive the tab being switched away from, so each load
+// takes a ticket and only the newest one is allowed to paint.
+let loadSeq = 0;
+const newLoad = () => ++loadSeq;
+const stale = seq => seq !== loadSeq;
+
 async function loadCurrent() {
   if (currentTab === 'at' || currentTab === 'mt') await loadCm3();
   else if (currentTab === 'delta') await loadDelta();
@@ -424,6 +423,7 @@ let cm3Cache = null;
 let cm3CacheKey = '';
 
 async function loadCm3() {
+  const seq = newLoad();
   const el = document.getElementById('content');
   const d = datePick();
   if (!isFresh && cm3Cache && cm3CacheKey === d) {
@@ -439,13 +439,16 @@ async function loadCm3() {
     if (j.error) throw new Error(j.error);
     cm3Cache = j;
     cm3CacheKey = d;
+    if (stale(seq)) return;
     render(j, currentTab);
   } catch(e) {
+    if (stale(seq)) return;
     el.innerHTML = `<div class="loading"><div class="loading-text" style="color:var(--red)">Error: ${e.message}</div></div>`;
   }
 }
 
 async function loadDelta() {
+  const seq = newLoad();
   const el = document.getElementById('content');
   el.innerHTML = '<div class="loading"><div class="spinner"></div><div class="loading-text">Fetching hourly delta data...</div></div>';
   try {
@@ -455,59 +458,130 @@ async function loadDelta() {
     const r = await fetch(url);
     const j = await r.json();
     if (j.error) throw new Error(j.error);
+    if (stale(seq)) return;
     renderDelta(j);
   } catch(e) {
+    if (stale(seq)) return;
     el.innerHTML = `<div class="loading"><div class="loading-text" style="color:var(--red)">Error: ${e.message}</div></div>`;
   }
 }
 
+// CVR compares up to 3 dates; empty slots are ignored.
+let cvrDates = null;
+
+function defaultCvrDates() {
+  const base = datePick() ? new Date(datePick() + 'T00:00:00') : new Date();
+  // Format in local time — toISOString() would shift IST back a day
+  const pad = n => String(n).padStart(2, '0');
+  const iso = dt => dt.getFullYear() + '-' + pad(dt.getMonth() + 1) + '-' + pad(dt.getDate());
+  const prev = new Date(base);
+  prev.setDate(base.getDate() - 1);
+  return [iso(prev), iso(base), ''];
+}
+
+function applyCvrDates() {
+  const picked = [0, 1, 2]
+    .map(i => (document.getElementById('cvrDate' + i) || {}).value || '')
+    .filter(Boolean);
+  if (!picked.length) {
+    alertInline('Pick at least one date');
+    return;
+  }
+  cvrDates = [picked[0] || '', picked[1] || '', picked[2] || ''];
+  loadCvr();
+}
+
+function alertInline(msg) {
+  const w = document.getElementById('cvrWarn');
+  if (w) { w.textContent = msg; w.style.display = 'block'; }
+}
+
 async function loadCvr() {
+  const seq = newLoad();
   const el = document.getElementById('content');
-  el.innerHTML = '<div class="loading"><div class="spinner"></div><div class="loading-text">Fetching CVR data...</div></div>';
+  if (!cvrDates) cvrDates = defaultCvrDates();
+  const picked = cvrDates.filter(Boolean);
+  el.innerHTML = '<div class="loading"><div class="spinner"></div><div class="loading-text">Fetching CVR for ' + picked.length + ' date(s)...</div></div>';
   try {
-    const d = datePick();
-    let url = d ? `/api/cvr?date=${d}` : '/api/cvr';
-    if (isFresh) url += (url.includes('?') ? '&' : '?') + 'fresh=1';
+    let url = '/api/cvr?dates=' + encodeURIComponent(picked.join(','));
+    if (isFresh) url += '&fresh=1';
     const r = await fetch(url);
     const j = await r.json();
     if (j.error) throw new Error(j.error);
+    if (stale(seq)) return;
     renderCvr(j);
   } catch(e) {
+    if (stale(seq)) return;
     el.innerHTML = `<div class="loading"><div class="loading-text" style="color:var(--red)">Error: ${e.message}</div></div>`;
   }
+}
+
+function cvrPicker() {
+  const v = i => (cvrDates && cvrDates[i]) ? cvrDates[i] : '';
+  let h = '<div class="section"><div class="section-title">Compare Dates ' +
+          '<span class="badge">up to 3</span></div>';
+  h += '<div class="cvr-picker">';
+  for (let i = 0; i < 3; i++) {
+    h += `<label>Date ${i + 1}${i === 2 ? ' (optional)' : ''}` +
+         `<input type="date" id="cvrDate${i}" class="date-pick" value="${v(i)}"></label>`;
+  }
+  h += '<button class="btn btn-primary" onclick="applyCvrDates()">Apply</button>';
+  h += '<button class="btn btn-secondary" onclick="cvrDates=defaultCvrDates();loadCvr()">Reset</button>';
+  h += '</div><div id="cvrWarn" class="cvr-warn" style="display:none"></div></div>';
+  return h;
 }
 
 function renderCvr(d) {
   const el = document.getElementById('content');
+  const P = v => v != null ? v.toFixed(2) + '%' : '—';
+  const cls = v => v >= 2 ? 'up' : v < 1 ? 'down' : '';
+  const dates = d.dates || [];
+
+  // Keep the picker in sync with what the server actually used
+  if (dates.length) {
+    cvrDates = [dates[0] ? dates[0].date : '', dates[1] ? dates[1].date : '',
+                dates[2] ? dates[2].date : ''];
+  }
+
+  let html = cvrPicker();
+
   if (!d.rows || d.rows.length === 0) {
-    el.innerHTML = '<div class="loading"><div class="loading-text">No CVR data available yet.</div></div>';
+    html += '<div class="loading"><div class="loading-text">No CVR data for these dates.</div></div>';
+    el.innerHTML = html;
     return;
   }
-  const P = v => v != null ? v.toFixed(2) + '%' : '—';
-  const yL = d.yest_label || 'Yesterday';
-  const tL = d.today_label || 'Today';
 
-  let html = '<div class="section"><div class="section-title">Conversion Rates</div>';
+  html += '<div class="section"><div class="section-title">Conversion Rates</div>';
   html += '<div class="tbl-wrap"><table><thead>';
-  html += `<tr><th rowspan="2">Account</th><th colspan="4" style="text-align:center;border-bottom:1px solid var(--border)">${yL}</th><th colspan="4" style="text-align:center;border-bottom:1px solid var(--border)">${tL}</th></tr>`;
-  html += '<tr><th class="num">Clicks</th><th class="num">Panel CVR</th><th class="num">Orders</th><th class="num">Real CVR</th><th class="num">Clicks</th><th class="num">Panel CVR</th><th class="num">Orders</th><th class="num">Real CVR</th></tr>';
-  html += '</thead><tbody>';
+  html += '<tr><th rowspan="2">Account</th>';
+  for (const dt of dates) {
+    html += `<th colspan="4" style="text-align:center;border-bottom:1px solid var(--border)">${dt.label}</th>`;
+  }
+  html += '</tr><tr>';
+  for (const _ of dates) {
+    html += '<th class="num">Clicks</th><th class="num">Panel CVR</th>' +
+            '<th class="num">Orders</th><th class="num">Real CVR</th>';
+  }
+  html += '</tr></thead><tbody>';
+
   for (const r of d.rows) {
-    const yrCls = r.y_real >= 2 ? 'up' : r.y_real < 1 ? 'down' : '';
-    const yfCls = r.y_final >= 2 ? 'up' : r.y_final < 1 ? 'down' : '';
-    const trCls = r.t_real >= 2 ? 'up' : r.t_real < 1 ? 'down' : '';
-    const tfCls = r.t_final >= 2 ? 'up' : r.t_final < 1 ? 'down' : '';
     html += `<tr><td><b>${r.account}</b></td>`;
-    html += `<td class="num">${F(r.y_clicks)}</td><td class="num ${yrCls}"><b>${P(r.y_real)}</b></td><td class="num">${F(r.y_orders)}</td><td class="num ${yfCls}"><b>${P(r.y_final)}</b></td>`;
-    html += `<td class="num">${F(r.t_clicks)}</td><td class="num ${trCls}"><b>${P(r.t_real)}</b></td><td class="num">${F(r.t_orders)}</td><td class="num ${tfCls}"><b>${P(r.t_final)}</b></td>`;
+    for (const c of r.cells) {
+      html += `<td class="num">${F(c.clicks)}</td>` +
+              `<td class="num ${cls(c.panel)}"><b>${P(c.panel)}</b></td>` +
+              `<td class="num">${F(c.orders)}</td>` +
+              `<td class="num ${cls(c.real)}"><b>${P(c.real)}</b></td>`;
+    }
     html += '</tr>';
   }
   html += '</tbody>';
-  if (d.totals) {
-    const t = d.totals;
+
+  if (d.totals && d.totals.length) {
     html += '<tfoot><tr><td><b>Total</b></td>';
-    html += `<td class="num">${F(t.y_clicks)}</td><td class="num"><b>${P(t.y_real)}</b></td><td class="num">${F(t.y_orders)}</td><td class="num"><b>${P(t.y_final)}</b></td>`;
-    html += `<td class="num">${F(t.t_clicks)}</td><td class="num"><b>${P(t.t_real)}</b></td><td class="num">${F(t.t_orders)}</td><td class="num"><b>${P(t.t_final)}</b></td>`;
+    for (const c of d.totals) {
+      html += `<td class="num">${F(c.clicks)}</td><td class="num"><b>${P(c.panel)}</b></td>` +
+              `<td class="num">${F(c.orders)}</td><td class="num"><b>${P(c.real)}</b></td>`;
+    }
     html += '</tr></tfoot>';
   }
   html += '</table></div></div>';
@@ -734,6 +808,7 @@ let top20Metric = 'spend';
 let top20Data = null;
 
 async function loadTop20() {
+  const seq = newLoad();
   const el = document.getElementById('content');
   el.innerHTML = '<div class="loading"><div class="spinner"></div><div class="loading-text">Fetching campaign data...</div></div>';
   try {
@@ -745,8 +820,10 @@ async function loadTop20() {
     const j = await r.json();
     if (j.error) throw new Error(j.error);
     top20Data = j;
+    if (stale(seq)) return;
     renderTop20();
   } catch(e) {
+    if (stale(seq)) return;
     document.getElementById('content').innerHTML = `<div class="loading"><div class="loading-text" style="color:var(--red)">Error: ${e.message}</div></div>`;
   }
 }
@@ -905,15 +982,33 @@ def api_delta():
 
 @app.route('/api/cvr')
 def api_cvr():
-    date_str = request.args.get('date')
-    if date_str:
+    # ?dates=YYYY-MM-DD,YYYY-MM-DD[,YYYY-MM-DD] — ?date= still means
+    # that date compared against the day before it.
+    raw = request.args.get('dates', '')
+    if raw:
+        dates = [d.strip() for d in raw.split(',') if d.strip()]
+    else:
+        date_str = request.args.get('date')
+        if date_str:
+            try:
+                dt = datetime.strptime(date_str, '%Y-%m-%d')
+            except ValueError:
+                return jsonify({'error': 'Invalid date format, use YYYY-MM-DD'}), 400
+            dates = [(dt - timedelta(days=1)).strftime('%Y-%m-%d'), date_str]
+        else:
+            dates = []
+
+    for d in dates:
         try:
-            datetime.strptime(date_str, '%Y-%m-%d')
+            datetime.strptime(d, '%Y-%m-%d')
         except ValueError:
-            return jsonify({'error': 'Invalid date format, use YYYY-MM-DD'}), 400
+            return jsonify({'error': f'Invalid date: {d}. Use YYYY-MM-DD'}), 400
+    if len(dates) > CVR_MAX_DATES:
+        return jsonify({'error': f'Pick at most {CVR_MAX_DATES} dates'}), 400
+
     fresh = request.args.get('fresh') == '1'
     try:
-        data = get_cvr(date_str, fresh=fresh)
+        data = get_cvr(dates, fresh=fresh)
         return jsonify(data)
     except Exception as e:
         import traceback
