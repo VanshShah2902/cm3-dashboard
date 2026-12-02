@@ -15,7 +15,22 @@ from config import (
     STATE_GROUPS, REDIR_STATES, NCR_UP_DISTRICTS,
     STATE_LABELS, STATE_ABBR, STATE_ORDER,
     CAMPAIGN_STATE_PATTERNS,
+    CAMPAIGN_MILK_PATTERNS, CAMPAIGN_CORE_PATTERNS,
 )
+
+_MILK_RX = re.compile(CAMPAIGN_MILK_PATTERNS, re.I)
+_CORE_RX = re.compile(CAMPAIGN_CORE_PATTERNS, re.I)
+
+
+def _day_month(dt):
+    """'2 Dec' — %-d is glibc-only, so build it without padding directives."""
+    return f"{dt.day} {dt.strftime('%b')}"
+
+
+def _clock(dt):
+    """'9:05 PM' — likewise avoids %-I so it works off glibc too."""
+    hour = dt.hour % 12 or 12
+    return f"{hour}:{dt.strftime('%M %p')}"
 
 
 def _load_pincode_db():
@@ -53,6 +68,19 @@ def classify_campaign_state(name):
     return 'NCR'
 
 
+def classify_campaign_kind(name):
+    """Return 'milk' or 'core' from the campaign name.
+
+    An explicit Milk Tea marker wins; an explicit Arjuna Tea marker is only
+    consulted to keep ambiguous names on core. Anything unmarked is core,
+    because most Arjuna Tea campaigns are not named for the product.
+    """
+    t = str(name)
+    if _MILK_RX.search(t) and not _CORE_RX.search(t):
+        return 'milk'
+    return 'core'
+
+
 def build_campaign_dict(spend_rows):
     """Build campaign dictionary from spend data.
     Returns list of campaign tuples: (cid, acc, state, kind, spend, 'Active', name)
@@ -63,8 +91,7 @@ def build_campaign_dict(spend_rows):
         acc_name = r['account']
         cm3_acc = NAME_TO_CM3.get(acc_name, acc_name)
         state = classify_campaign_state(r['campaign_name'])
-        is_milk = bool(re.search(r'milk tea|black', r['adset_name'].lower()))
-        kind = 'milk' if is_milk else 'core'
+        kind = classify_campaign_kind(r['campaign_name'])
 
         key = (cid, kind)
         if key not in campaigns:
@@ -141,7 +168,6 @@ def process_orders(orders_data, campaign_list, date_str):
 
     # Build CID lookup
     CID = {r[0]: r for r in campaign_list}
-    MILK_CIDS = {r[0] for r in campaign_list if r[3] == 'milk'}
 
     # UTM matching
     rx = re.compile(r'(?:utm_campaign|campaign_id|utm_id)[:=]\s*(\d+)')
@@ -151,10 +177,14 @@ def process_orders(orders_data, campaign_list, date_str):
     df['state'] = df.cid.map(lambda c: CID[c][2] if c in CID else None)
     df['src'] = np.where(df.cid.isna(), 'non-utm', np.where(df.cid_known, 'utm', 'unknown-cid'))
 
-    # Black Leaf orders with core CID → treat as non-UTM
-    m = (df.kind == 'milk') & (df.cid_known) & (~df.cid.isin(MILK_CIDS))
-    df.loc[m, ['acc', 'state']] = None
-    df.loc[m, 'src'] = 'non-utm'
+    # The campaign decides the bucket: an order attributed to a campaign is
+    # counted under that campaign's kind whichever product was bought, so a
+    # Black Leaf order on an Arjuna Tea campaign reports under Arjuna Tea.
+    # Unmatched orders keep the kind implied by the product they contain.
+    df['product_kind'] = df['kind']
+    if df.cid_known.any():
+        df.loc[df.cid_known, 'kind'] = df.loc[df.cid_known, 'cid'].map(
+            lambda c: CID[c][3])
 
     # Pincode-based allocation for non-UTM orders
     pg = get_pincode_db()
@@ -317,8 +347,7 @@ def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):
     for r in hourly_spend_rows:
         cm3_acc = NAME_TO_CM3.get(r['account'], r['account'])
         state = classify_campaign_state(r['campaign_name'])
-        is_milk = bool(re.search(r'milk tea|black', r['adset_name'].lower()))
-        kind = 'milk' if is_milk else 'core'
+        kind = classify_campaign_kind(r['campaign_name'])
         hourly_spend[r['hour']][(cm3_acc, state, kind)] += r['spend']
 
     slots = []
@@ -435,7 +464,12 @@ def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):
 
 
 def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_str):
-    """Build all 6 CM3 report tables. Returns dict with table data."""
+    """Build the CM3 report tables as a full set per product kind.
+
+    Arjuna Tea and Milk Tea each get the same six tables over their own
+    orders and spend. table1..table7 stay aliased to the Arjuna set (plus
+    the Milk matrix) so the Excel export and older clients keep working.
+    """
     camp_df = pd.DataFrame(campaign_list, columns=['cid', 'acc', 'state', 'kind', 'spend', 'deliv', 'name'])
 
     # Spend by account
@@ -444,12 +478,12 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
         spend_by_acc[r['account']] += r['spend']
     total_spend = sum(spend_by_acc.values())
 
-    # Last order time
+    # Last order time — the cutoff that makes yesterday comparable to today
     if len(today_df) > 0:
         last_ts = today_df.ts.max()
         last_hour = last_ts.hour
         last_time = last_ts.time()
-        last_str = last_ts.strftime('%-I:%M %p')
+        last_str = _clock(last_ts)
     else:
         last_hour = 0
         last_time = None
@@ -460,6 +494,12 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
 
     SEQ_STATES = ['MH', 'NCR', 'UP', 'WB', 'KA', 'TN', 'KL', 'BR', 'JH', 'APTS', 'RJ']
     ACC_ORDER = ['Acc 1', 'Acc 2', 'Acc 3', 'Acc 4', 'Flank MA 4', 'Flank RS NPD', 'FA3', 'FA4', 'FA5']
+    ACC_SHORTS = ['MA1', 'MA2', 'MA3', 'MA4', 'FA1', 'FA2', 'FA3', 'FA4', 'FA5']
+    ACCS_MAP = {'MA1': 'Acc 1', 'MA2': 'Acc 2', 'MA3': 'Acc 3', 'MA4': 'Acc 4',
+                'FA1': 'Flank MA 4', 'FA2': 'Flank RS NPD', 'FA3': 'FA3',
+                'FA4': 'FA4', 'FA5': 'FA5'}
+    EMPTY_COLS = ['units', 'acc', 'hour', 'ts', 'kind', 'state', 'Total', 'Name']
+    KIND_TITLE = {'core': 'Arjuna Tea (AT)', 'milk': 'Milk Tea (MT)'}
 
     def build_matrix(kind):
         rows = []
@@ -503,67 +543,64 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
         tot['cpt'] = round(tot['s'] * 1.18 / tot['u']) if tot['u'] > 0 else 0
         return rows, tot
 
-    core_rows, core_tot = build_matrix('core')
-    milk_rows, milk_tot = build_matrix('milk')
+    def state_summary(matrix_rows):
+        data = defaultdict(lambda: [0, 0, 0.0, 0.0])
+        for r in matrix_rows:
+            abbr = STATE_ABBR.get(r['segment'], r['segment'])
+            d = data[abbr]
+            d[0] += r['orders']
+            d[1] += r['units']
+            d[2] += r['gross']
+            d[3] += r['raw_spend']
 
-    # Table 3: State Summary (Core)
-    state_data = defaultdict(lambda: [0, 0, 0.0, 0.0])
-    for r in core_rows:
-        abbr = STATE_ABBR.get(r['segment'], r['segment'])
-        d = state_data[abbr]
-        d[0] += r['orders']
-        d[1] += r['units']
-        d[2] += r['gross']
-        d[3] += r['raw_spend']
-
-    state_rows = []
-    ranked = sorted(
-        [(st, state_data[st]) for st in STATE_ORDER if st in state_data and (state_data[st][0] > 0 or state_data[st][3] > 0)],
-        key=lambda x: -x[1][1]
-    )
-    for rank, (st, d) in enumerate(ranked, 1):
-        cpt = round(d[3] * 1.18 / d[1]) if d[1] > 0 else 0
-        state_rows.append({
-            'rank': rank, 'state': st,
-            'orders': d[0], 'units': d[1], 'cpt': cpt,
-            'gross': round(d[2]), 'raw_spend': round(d[3]),
-        })
-    state_tot = {
-        'orders': sum(d['orders'] for d in state_rows),
-        'units': sum(d['units'] for d in state_rows),
-        'gross': sum(d['gross'] for d in state_rows),
-        'raw_spend': sum(d['raw_spend'] for d in state_rows),
-    }
-    state_tot['cpt'] = round(state_tot['raw_spend'] * 1.18 / state_tot['units']) if state_tot['units'] > 0 else 0
-
-    # Table 4: Account Summary (Core)
-    acc_data = defaultdict(lambda: [0, 0, 0.0, 0.0])
-    for r in core_rows:
-        d = acc_data[r['account']]
-        d[0] += r['orders']
-        d[1] += r['units']
-        d[2] += r['gross']
-        d[3] += r['raw_spend']
-
-    acc_rows = []
-    for an in ['MA1', 'MA2', 'MA3', 'MA4', 'FA1', 'FA2', 'FA3', 'FA4', 'FA5']:
-        if an in acc_data:
-            d = acc_data[an]
+        rows = []
+        ranked = sorted(
+            [(st, data[st]) for st in STATE_ORDER
+             if st in data and (data[st][0] > 0 or data[st][3] > 0)],
+            key=lambda x: -x[1][1]
+        )
+        for rank, (st, d) in enumerate(ranked, 1):
             cpt = round(d[3] * 1.18 / d[1]) if d[1] > 0 else 0
-            acc_rows.append({
-                'account': an, 'orders': d[0], 'units': d[1],
-                'cpt': cpt, 'gross': round(d[2]), 'raw_spend': round(d[3]),
+            rows.append({
+                'rank': rank, 'state': st,
+                'orders': d[0], 'units': d[1], 'cpt': cpt,
+                'gross': round(d[2]), 'raw_spend': round(d[3]),
             })
-    acc_tot = {
-        'orders': sum(d['orders'] for d in acc_rows),
-        'units': sum(d['units'] for d in acc_rows),
-        'gross': sum(d['gross'] for d in acc_rows),
-        'raw_spend': sum(d['raw_spend'] for d in acc_rows),
-    }
-    acc_tot['cpt'] = round(acc_tot['raw_spend'] * 1.18 / acc_tot['units']) if acc_tot['units'] > 0 else 0
+        tot = {
+            'orders': sum(d['orders'] for d in rows),
+            'units': sum(d['units'] for d in rows),
+            'gross': sum(d['gross'] for d in rows),
+            'raw_spend': sum(d['raw_spend'] for d in rows),
+        }
+        tot['cpt'] = round(tot['raw_spend'] * 1.18 / tot['units']) if tot['units'] > 0 else 0
+        return rows, tot
 
-    # Table 5: Account-wise Growth
-    ACCS_MAP = {'MA1': 'Acc 1', 'MA2': 'Acc 2', 'MA3': 'Acc 3', 'MA4': 'Acc 4', 'FA1': 'Flank MA 4', 'FA2': 'Flank RS NPD', 'FA3': 'FA3', 'FA4': 'FA4', 'FA5': 'FA5'}
+    def account_summary(matrix_rows):
+        data = defaultdict(lambda: [0, 0, 0.0, 0.0])
+        for r in matrix_rows:
+            d = data[r['account']]
+            d[0] += r['orders']
+            d[1] += r['units']
+            d[2] += r['gross']
+            d[3] += r['raw_spend']
+
+        rows = []
+        for an in ACC_SHORTS:
+            if an in data:
+                d = data[an]
+                cpt = round(d[3] * 1.18 / d[1]) if d[1] > 0 else 0
+                rows.append({
+                    'account': an, 'orders': d[0], 'units': d[1],
+                    'cpt': cpt, 'gross': round(d[2]), 'raw_spend': round(d[3]),
+                })
+        tot = {
+            'orders': sum(d['orders'] for d in rows),
+            'units': sum(d['units'] for d in rows),
+            'gross': sum(d['gross'] for d in rows),
+            'raw_spend': sum(d['raw_spend'] for d in rows),
+        }
+        tot['cpt'] = round(tot['raw_spend'] * 1.18 / tot['units']) if tot['units'] > 0 else 0
+        return rows, tot
 
     def acc_units(d, acc_code):
         if len(d) == 0:
@@ -572,30 +609,6 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
             return int(d.units.sum())
         return int(d[d.acc == acc_code].units.sum())
 
-    tc = today_df[today_df.kind == 'core'] if len(today_df) > 0 else pd.DataFrame(columns=['units', 'acc', 'hour', 'ts', 'kind'])
-    if len(yest_df) > 0:
-        sc = yest_df[yest_df.kind == 'core'].copy()
-        if last_time is not None:
-            sc = sc[(sc.hour < last_hour) | ((sc.hour == last_hour) & (sc.ts.dt.time <= last_time))]
-    else:
-        sc = pd.DataFrame(columns=['units', 'acc', 'hour', 'ts', 'kind'])
-
-    growth_rows = []
-    for name, acode in list(ACCS_MAP.items()) + [('Overall', None)]:
-        u_yest = acc_units(sc, acode)
-        u_today = acc_units(tc, acode)
-        if u_yest > 0:
-            pct = f"{(u_today - u_yest) / u_yest * 100:+.1f}%"
-        else:
-            pct = f"0 → {u_today}" if u_today else "0.0%"
-        growth_rows.append({
-            'account': name,
-            'units_yest': u_yest,
-            'units_today': u_today,
-            'growth': pct,
-        })
-
-    # Table 7: State-wise Growth
     def state_units(d, st_code):
         if len(d) == 0:
             return 0
@@ -603,33 +616,14 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
             return int(d.units.sum())
         return int(d[d.state == st_code].units.sum())
 
-    state_growth_rows = []
-    for st in STATE_ORDER:
-        u_yest = state_units(sc, st)
-        u_today = state_units(tc, st)
-        if u_yest == 0 and u_today == 0:
-            continue
-        if u_yest > 0:
-            pct = f"{(u_today - u_yest) / u_yest * 100:+.1f}%"
-        else:
-            pct = f"0 → {u_today}" if u_today else "0.0%"
-        label = STATE_LABELS.get(st, st)
-        state_growth_rows.append({
-            'state': label,
-            'units_yest': u_yest,
-            'units_today': u_today,
-            'growth': pct,
-        })
-    # Overall row
-    su_yest = state_units(sc, None)
-    su_today = state_units(tc, None)
-    if su_yest > 0:
-        su_pct = f"{(su_today - su_yest) / su_yest * 100:+.1f}%"
-    else:
-        su_pct = f"0 → {su_today}" if su_today else "0.0%"
-    state_growth_rows.append({'state': 'Overall', 'units_yest': su_yest, 'units_today': su_today, 'growth': su_pct})
+    def pct_change(a, b):
+        if a > 0:
+            return f"{(b - a) / a * 100:+.1f}%"
+        return f"0 → {b}" if b else "0.0%"
 
-    # Table 6: Hour-by-Hour
+    def trend(a, b):
+        return 'Up' if b > a else 'Down' if b < a else 'Even'
+
     def hour_label(h):
         a = h % 12 or 12
         b = (h + 1) % 12 or 12
@@ -641,72 +635,119 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
             return f"{a}–{b} {ap}"
         return f"{a} {ap}–{b} {bp}"
 
-    def units_by_hour(d, h):
-        if len(d) == 0:
-            return 0
-        return int(d[d.hour == h].units.sum())
+    def kind_tables(kind):
+        """The same six tables, over one product kind's data."""
+        rows, tot = build_matrix(kind)
+        s_rows, s_tot = state_summary(rows)
+        a_rows, a_tot = account_summary(rows)
 
-    def orders_by_hour(d, h):
-        if len(d) == 0:
-            return 0
-        return d[d.hour == h].Name.nunique()
+        tc = today_df[today_df.kind == kind] if len(today_df) > 0 \
+            else pd.DataFrame(columns=EMPTY_COLS)
+        if len(yest_df) > 0:
+            sc = yest_df[yest_df.kind == kind].copy()
+            if last_time is not None:
+                sc = sc[(sc.hour < last_hour) |
+                        ((sc.hour == last_hour) & (sc.ts.dt.time <= last_time))]
+        else:
+            sc = pd.DataFrame(columns=EMPTY_COLS)
 
-    def trend(a, b):
-        return 'Up' if b > a else 'Down' if b < a else 'Even'
+        # Account-wise growth
+        growth_rows = []
+        for name, acode in list(ACCS_MAP.items()) + [('Overall', None)]:
+            u_yest = acc_units(sc, acode)
+            u_today = acc_units(tc, acode)
+            growth_rows.append({
+                'account': name, 'units_yest': u_yest, 'units_today': u_today,
+                'growth': pct_change(u_yest, u_today),
+            })
 
-    def pct_change(a, b):
-        if a > 0:
-            return f"{(b - a) / a * 100:+.1f}%"
-        return f"0 → {b}" if b else "0.0%"
-
-    hourly_rows = []
-    tot_us = tot_ut = tot_os = tot_ot = 0
-    for h in range(0, last_hour + 1):
-        lbl = hour_label(h)
-        if h == last_hour:
-            lbl += f" (till {last_str})"
-        us = units_by_hour(sc, h)
-        ut = units_by_hour(tc, h)
-        os_ = orders_by_hour(sc, h)
-        ot = orders_by_hour(tc, h)
-        tot_us += us
-        tot_ut += ut
-        tot_os += os_
-        tot_ot += ot
-        hourly_rows.append({
-            'slot': lbl,
-            'units_yest': us, 'units_today': ut,
-            'units_pct': pct_change(us, ut), 'units_trend': trend(us, ut),
-            'orders_yest': os_, 'orders_today': ot,
-            'orders_pct': pct_change(os_, ot), 'orders_trend': trend(os_, ot),
+        # State-wise growth
+        state_growth_rows = []
+        for st in STATE_ORDER:
+            u_yest = state_units(sc, st)
+            u_today = state_units(tc, st)
+            if u_yest == 0 and u_today == 0:
+                continue
+            state_growth_rows.append({
+                'state': STATE_LABELS.get(st, st),
+                'units_yest': u_yest, 'units_today': u_today,
+                'growth': pct_change(u_yest, u_today),
+            })
+        su_yest = state_units(sc, None)
+        su_today = state_units(tc, None)
+        state_growth_rows.append({
+            'state': 'Overall', 'units_yest': su_yest, 'units_today': su_today,
+            'growth': pct_change(su_yest, su_today),
         })
 
-    hourly_tot = {
-        'units_yest': tot_us, 'units_today': tot_ut,
-        'units_pct': pct_change(tot_us, tot_ut), 'units_trend': trend(tot_us, tot_ut),
-        'orders_yest': tot_os, 'orders_today': tot_ot,
-        'orders_pct': pct_change(tot_os, tot_ot), 'orders_trend': trend(tot_os, tot_ot),
-    }
+        # Hour-by-hour
+        def units_by_hour(d, h):
+            return int(d[d.hour == h].units.sum()) if len(d) else 0
+
+        def orders_by_hour(d, h):
+            return d[d.hour == h].Name.nunique() if len(d) else 0
+
+        hourly_rows = []
+        tot_us = tot_ut = tot_os = tot_ot = 0
+        for h in range(0, last_hour + 1):
+            lbl = hour_label(h)
+            if h == last_hour:
+                lbl += f" (till {last_str})"
+            us, ut = units_by_hour(sc, h), units_by_hour(tc, h)
+            os_, ot = orders_by_hour(sc, h), orders_by_hour(tc, h)
+            tot_us += us
+            tot_ut += ut
+            tot_os += os_
+            tot_ot += ot
+            hourly_rows.append({
+                'slot': lbl,
+                'units_yest': us, 'units_today': ut,
+                'units_pct': pct_change(us, ut), 'units_trend': trend(us, ut),
+                'orders_yest': os_, 'orders_today': ot,
+                'orders_pct': pct_change(os_, ot), 'orders_trend': trend(os_, ot),
+            })
+        hourly_tot = {
+            'units_yest': tot_us, 'units_today': tot_ut,
+            'units_pct': pct_change(tot_us, tot_ut), 'units_trend': trend(tot_us, tot_ut),
+            'orders_yest': tot_os, 'orders_today': tot_ot,
+            'orders_pct': pct_change(tot_os, tot_ot), 'orders_trend': trend(tot_os, tot_ot),
+        }
+
+        return {
+            'title': KIND_TITLE.get(kind, kind),
+            'matrix': {'rows': rows, 'totals': tot, 'title': KIND_TITLE.get(kind, kind)},
+            'state': {'rows': s_rows, 'totals': s_tot},
+            'account': {'rows': a_rows, 'totals': a_tot},
+            'growth': {'rows': growth_rows},
+            'state_growth': {'rows': state_growth_rows},
+            'hourly': {'rows': hourly_rows, 'totals': hourly_tot},
+        }
+
+    at = kind_tables('core')
+    mt = kind_tables('milk')
 
     today_dt = pd.Timestamp(today_str)
     yest_dt = pd.Timestamp(yest_str)
 
     return {
         'header': {
-            'date': today_dt.strftime('%-d %b'),
+            'date': _day_month(today_dt),
             'till': last_str,
             'spend_total': round(total_spend),
             'spend_parts': {NAME_TO_SHORT.get(a, a): round(v) for a, v in spend_by_acc.items()},
         },
         'today_str': today_str,
         'yest_str': yest_str,
-        'today_label': today_dt.strftime('%-d %b'),
-        'yest_label': yest_dt.strftime('%-d %b'),
-        'table1': {'rows': core_rows, 'totals': core_tot, 'title': 'Arjuna Tea (Core)'},
-        'table2': {'rows': milk_rows, 'totals': milk_tot, 'title': 'Black Leaf Tea'},
-        'table3': {'rows': state_rows, 'totals': state_tot},
-        'table4': {'rows': acc_rows, 'totals': acc_tot},
-        'table5': {'rows': growth_rows},
-        'table6': {'rows': hourly_rows, 'totals': hourly_tot},
-        'table7': {'rows': state_growth_rows},
+        'today_label': _day_month(today_dt),
+        'yest_label': _day_month(yest_dt),
+        'at': at,
+        'mt': mt,
+        # Legacy aliases — Excel export and older clients read these.
+        'table1': at['matrix'],
+        'table2': mt['matrix'],
+        'table3': at['state'],
+        'table4': at['account'],
+        'table5': at['growth'],
+        'table6': at['hourly'],
+        'table7': at['state_growth'],
     }

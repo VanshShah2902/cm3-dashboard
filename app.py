@@ -370,7 +370,8 @@ tfoot td.num { text-align: right; }
     </div>
   </div>
   <div class="tabs">
-    <button class="tab active" id="tabCm3" onclick="switchTab('cm3')">CM3 Report</button>
+    <button class="tab active" id="tabAt" onclick="switchTab('at')">AT</button>
+    <button class="tab" id="tabMt" onclick="switchTab('mt')">MT</button>
     <button class="tab" id="tabDelta" onclick="switchTab('delta')">Delta (Hourly)</button>
     <button class="tab" id="tabCvr" onclick="switchTab('cvr')">CVR</button>
     <button class="tab" id="tabTop20" onclick="switchTab('top20')">Top 20</button>
@@ -386,7 +387,7 @@ tfoot td.num { text-align: right; }
 
 <script>
 const F = n => n != null ? n.toLocaleString('en-IN') : '—';
-let currentTab = 'cm3';
+let currentTab = 'at';
 
 function datePick() {
   return document.getElementById('datePick').value || '';
@@ -394,7 +395,8 @@ function datePick() {
 
 function switchTab(tab) {
   currentTab = tab;
-  document.getElementById('tabCm3').classList.toggle('active', tab === 'cm3');
+  document.getElementById('tabAt').classList.toggle('active', tab === 'at');
+  document.getElementById('tabMt').classList.toggle('active', tab === 'mt');
   document.getElementById('tabDelta').classList.toggle('active', tab === 'delta');
   document.getElementById('tabCvr').classList.toggle('active', tab === 'cvr');
   document.getElementById('tabTop20').classList.toggle('active', tab === 'top20');
@@ -404,7 +406,7 @@ function switchTab(tab) {
 let isFresh = false;
 
 async function loadCurrent() {
-  if (currentTab === 'cm3') await loadCm3();
+  if (currentTab === 'at' || currentTab === 'mt') await loadCm3();
   else if (currentTab === 'delta') await loadDelta();
   else if (currentTab === 'cvr') await loadCvr();
   else if (currentTab === 'top20') await loadTop20();
@@ -416,17 +418,28 @@ function manualRefresh() {
   loadCurrent();
 }
 
+// One /api/cm3 payload carries both AT and MT, so switching between those
+// two tabs re-renders from cache instead of refetching.
+let cm3Cache = null;
+let cm3CacheKey = '';
+
 async function loadCm3() {
   const el = document.getElementById('content');
+  const d = datePick();
+  if (!isFresh && cm3Cache && cm3CacheKey === d) {
+    render(cm3Cache, currentTab);
+    return;
+  }
   el.innerHTML = '<div class="loading"><div class="spinner"></div><div class="loading-text">Fetching CM3 report...</div></div>';
   try {
-    const d = datePick();
     let url = d ? `/api/cm3?date=${d}` : '/api/cm3';
     if (isFresh) url += (url.includes('?') ? '&' : '?') + 'fresh=1';
     const r = await fetch(url);
     const j = await r.json();
     if (j.error) throw new Error(j.error);
-    render(j);
+    cm3Cache = j;
+    cm3CacheKey = d;
+    render(j, currentTab);
   } catch(e) {
     el.innerHTML = `<div class="loading"><div class="loading-text" style="color:var(--red)">Error: ${e.message}</div></div>`;
   }
@@ -507,36 +520,36 @@ function downloadExcel() {
   window.open(url, '_blank');
 }
 
-function render(d) {
+function render(d, which) {
   const el = document.getElementById('content');
   const h = d.header;
+  const s = d[which === 'mt' ? 'mt' : 'at'];
+  const label = which === 'mt' ? 'MT' : 'AT';
   let html = '';
 
-  // Stats bar
+  // Stats bar — overall spend plus this product's own totals
+  const t = s.matrix.totals;
   html += '<div class="stats-bar">';
   html += `<div class="stat-card"><div class="label">Date</div><div class="value">${h.date}</div></div>`;
   html += `<div class="stat-card"><div class="label">Last Order</div><div class="value">${h.till}</div></div>`;
-  html += `<div class="stat-card"><div class="label">Total Spend</div><div class="value">₹${F(h.spend_total)}</div></div>`;
-  for (const [k,v] of Object.entries(h.spend_parts||{})) {
-    html += `<div class="stat-card"><div class="label">${k}</div><div class="value">₹${F(v)}</div></div>`;
-  }
+  html += `<div class="stat-card"><div class="label">${label} Orders</div><div class="value">${F(t.o)}</div></div>`;
+  html += `<div class="stat-card"><div class="label">${label} Units</div><div class="value">${F(t.u)}</div></div>`;
+  html += `<div class="stat-card"><div class="label">${label} CPT</div><div class="value">₹${F(t.cpt)}</div></div>`;
+  html += `<div class="stat-card"><div class="label">${label} Spend</div><div class="value">₹${F(Math.round(t.s))}</div></div>`;
+  html += `<div class="stat-card"><div class="label">Total Spend (all)</div><div class="value">₹${F(h.spend_total)}</div></div>`;
   html += '</div>';
 
-  // Table 1: Arjuna Tea
-  html += matrixTable(d.table1, 'Arjuna Tea (Core)');
-  // Table 2: Black Leaf Tea
-  html += matrixTable(d.table2, 'Black Leaf Tea');
-  // Table 3: State Summary
-  html += stateTable(d.table3);
-  // Table 4: Account Summary
-  html += accountTable(d.table4);
-  // Table 5: Account Growth
-  html += growthTable(d.table5, d.today_label, d.yest_label);
-  // Table 7: State Growth
-  if (d.table7) html += stateGrowthTable(d.table7, d.today_label, d.yest_label);
-  // Table 6: Hourly
-  html += hourlyTable(d.table6, d.today_label, d.yest_label);
+  html += matrixTable(s.matrix, s.title);
+  html += stateTable(s.state, label);
+  html += accountTable(s.account, label);
+  html += growthTable(s.growth, d.today_label, d.yest_label, label);
+  html += stateGrowthTable(s.state_growth, d.today_label, d.yest_label, label);
+  html += hourlyTable(s.hourly, d.today_label, d.yest_label, label);
 
+  if (!s.matrix.rows.length && !t.u) {
+    html += '<div class="loading"><div class="loading-text">No ' + label +
+            ' data for this date.</div></div>';
+  }
   el.innerHTML = html;
 }
 
@@ -555,9 +568,9 @@ function matrixTable(t, title) {
   return h;
 }
 
-function stateTable(t) {
+function stateTable(t, label) {
   if (!t.rows.length) return '';
-  let h = '<div class="section"><div class="section-title">State Summary (Core) <span class="badge">' + t.totals.units + ' units</span></div>';
+  let h = '<div class="section"><div class="section-title">State Summary (' + label + ') <span class="badge">' + t.totals.units + ' units</span></div>';
   h += '<div class="tbl-wrap"><table><thead><tr><th>#</th><th>State</th><th class="num">Orders</th><th class="num">Units</th><th class="num">CPT</th><th class="num">Gross</th><th class="num">Spend</th></tr></thead><tbody>';
   for (const r of t.rows) {
     h += `<tr><td>${r.rank}</td><td>${r.state}</td><td class="num">${r.orders}</td><td class="num">${r.units}</td><td class="num"><b>₹${F(r.cpt)}</b></td><td class="num">₹${F(r.gross)}</td><td class="num">₹${F(r.raw_spend)}</td></tr>`;
@@ -566,9 +579,9 @@ function stateTable(t) {
   return h;
 }
 
-function accountTable(t) {
+function accountTable(t, label) {
   if (!t.rows.length) return '';
-  let h = '<div class="section"><div class="section-title">Account Summary (Core) <span class="badge">' + t.totals.units + ' units</span></div>';
+  let h = '<div class="section"><div class="section-title">Account Summary (' + label + ') <span class="badge">' + t.totals.units + ' units</span></div>';
   h += '<div class="tbl-wrap"><table><thead><tr><th>Account</th><th class="num">Orders</th><th class="num">Units</th><th class="num">CPT</th><th class="num">Gross</th><th class="num">Spend</th></tr></thead><tbody>';
   for (const r of t.rows) {
     h += `<tr><td>${r.account}</td><td class="num">${r.orders}</td><td class="num">${r.units}</td><td class="num"><b>₹${F(r.cpt)}</b></td><td class="num">₹${F(r.gross)}</td><td class="num">₹${F(r.raw_spend)}</td></tr>`;
@@ -577,9 +590,9 @@ function accountTable(t) {
   return h;
 }
 
-function growthTable(t, today, yest) {
+function growthTable(t, today, yest, label) {
   if (!t.rows.length) return '';
-  let h = '<div class="section"><div class="section-title">Account Growth (Core Units)</div>';
+  let h = '<div class="section"><div class="section-title">Account Growth (' + label + ' Units)</div>';
   h += `<div class="tbl-wrap"><table><thead><tr><th>Account</th><th class="num">${yest}</th><th class="num">${today}</th><th class="num">Growth</th></tr></thead><tbody>`;
   for (const r of t.rows) {
     const cls = r.growth.startsWith('+') ? 'up' : r.growth.startsWith('-') ? 'down' : 'even';
@@ -590,9 +603,9 @@ function growthTable(t, today, yest) {
   return h;
 }
 
-function stateGrowthTable(t, today, yest) {
+function stateGrowthTable(t, today, yest, label) {
   if (!t.rows.length) return '';
-  let h = '<div class="section"><div class="section-title">State Growth (Core Units)</div>';
+  let h = '<div class="section"><div class="section-title">State Growth (' + label + ' Units)</div>';
   h += `<div class="tbl-wrap"><table><thead><tr><th>State</th><th class="num">${yest}</th><th class="num">${today}</th><th class="num">Growth</th></tr></thead><tbody>`;
   for (const r of t.rows) {
     const cls = r.growth.startsWith('+') ? 'up' : r.growth.startsWith('-') ? 'down' : 'even';
@@ -603,9 +616,9 @@ function stateGrowthTable(t, today, yest) {
   return h;
 }
 
-function hourlyTable(t, today, yest) {
+function hourlyTable(t, today, yest, label) {
   if (!t.rows.length) return '';
-  let h = '<div class="section"><div class="section-title">Hour-by-Hour (Core)</div>';
+  let h = '<div class="section"><div class="section-title">Hour-by-Hour (' + label + ')</div>';
   h += `<div class="tbl-wrap"><table><thead><tr><th>Slot</th><th class="num">${yest} Units</th><th class="num">${today} Units</th><th class="num">%</th><th>Trend</th><th class="num">${yest} Orders</th><th class="num">${today} Orders</th><th class="num">%</th><th>Trend</th></tr></thead><tbody>`;
   for (const r of t.rows) {
     const uc = r.units_trend === 'Up' ? 'up' : r.units_trend === 'Down' ? 'down' : 'even';

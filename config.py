@@ -78,6 +78,14 @@ STATE_ABBR = {v: k for k, v in STATE_LABELS.items()}
 
 STATE_ORDER = ['MH', 'NCR', 'UP', 'WB', 'KA', 'TN', 'KL', 'BR', 'APTS', 'RJ']
 
+# Product bucket is decided by the CAMPAIGN NAME, not the ad set name and not
+# the product on the order: every order attributed to a campaign is counted
+# under that campaign's kind. Only Milk Tea is detected explicitly — most
+# Arjuna Tea campaigns don't carry "AT"/"Arjuna Tea" in the name at all, so
+# core is the default.
+CAMPAIGN_MILK_PATTERNS = r'\bmt\b|milk\s*tea|black\s*leaf\s*tea|black\s*leaf|\bblt\b'
+CAMPAIGN_CORE_PATTERNS = r'\bat\b|arjuna\s*tea|\barjuna\b'
+
 CAMPAIGN_STATE_PATTERNS = [
     (r"\bapts?\b", "APTS"), (r"rajaasthan|rajasthan|jaipur|\brj\b", "RJ"),
     (r"uttar pradesh|lucknow|kanpur|\bup\b|bhojpuri", "UP"),
