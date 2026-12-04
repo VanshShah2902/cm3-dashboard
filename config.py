@@ -35,7 +35,7 @@ SHOPIFY_STORES = [
 ACCOUNTS = [
     {'name': 'Jaadu Diet',      'id': os.getenv('ACCOUNT_1_ID', ''), 'token': os.getenv('ACCOUNT_1_TOKEN', ''), 'cm3': 'Acc 1',         'short': 'MA1', 'suffix': '015'},
     {'name': 'DBC 2',           'id': os.getenv('ACCOUNT_2_ID', ''), 'token': os.getenv('ACCOUNT_2_TOKEN', ''), 'cm3': 'Acc 2',         'short': 'MA2', 'suffix': '680'},
-    {'name': 'Chimal Bajjer',   'id': os.getenv('ACCOUNT_3_ID', ''), 'token': os.getenv('ACCOUNT_3_TOKEN', ''), 'cm3': 'Acc 3',         'short': 'MA3', 'suffix': '044'},
+    {'name': 'MA3',             'id': os.getenv('ACCOUNT_3_ID', ''), 'token': os.getenv('ACCOUNT_3_TOKEN', ''), 'cm3': 'Acc 3',         'short': 'MA3', 'suffix': '044'},
     {'name': "Dr Bimal's",      'id': os.getenv('ACCOUNT_4_ID', ''), 'token': os.getenv('ACCOUNT_4_TOKEN', ''), 'cm3': 'Acc 4',         'short': 'MA4', 'suffix': '768'},
     {'name': 'FA1',             'id': os.getenv('ACCOUNT_5_ID', ''), 'token': os.getenv('ACCOUNT_5_TOKEN', ''), 'cm3': 'Flank MA 4',    'short': 'FA1', 'suffix': '389'},
     {'name': 'FA2',             'id': os.getenv('ACCOUNT_6_ID', ''), 'token': os.getenv('ACCOUNT_6_TOKEN', ''), 'cm3': 'Flank RS NPD',  'short': 'FA2', 'suffix': '204'},
