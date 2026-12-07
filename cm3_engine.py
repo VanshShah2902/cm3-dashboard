@@ -275,6 +275,28 @@ def fa3_matrix_rows(od, per_state, unspread, kind, acc_label):
     return rows, tot
 
 
+def state_candidates(present):
+    """STATE_ORDER first, then any other state code actually in the data.
+
+    STATE_ORDER is a display order, not the set of states that can occur.
+    It omits HYD, AP, TS and JH, so filtering on it drops those rows
+    outright -- their orders, units, gross and spend never reach the State
+    Summary and its total silently disagrees with the matrix above it.
+
+    That could always happen (a non-UTM order can be allocated to any state
+    in active_states(), which does include all four), but it became common
+    once FA3's orders started taking their state from the pincode: a
+    campaign-derived state collapsed Andhra, Telangana and Hyderabad into
+    the single APTS code, while own_group() distinguishes them.
+
+    So the list is built from the data and merely ordered by STATE_ORDER.
+    Anything unexpected still shows up instead of vanishing.
+    """
+    order = list(STATE_ORDER)
+    extra = sorted(st for st in present if st not in order)
+    return order + extra
+
+
 def build_campaign_dict(spend_rows):
     """Build campaign dictionary from spend data.
     Returns list of campaign tuples: (cid, acc, state, kind, spend, 'Active', name)
@@ -661,7 +683,7 @@ def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):
         # had no orders to spread across. Without this the bracket's code
         # sits outside STATE_ORDER and its spend is dropped from the table
         # and from the total, understating FA3.
-        _cand = list(STATE_ORDER) + [b for b in FA3_BRACKETS if b in state_data]
+        _cand = state_candidates(state_data)
         ranked = sorted(
             [(st, state_data[st]) for st in _cand if st in state_data and (state_data[st][0] > 0 or state_data[st][3] > 0)],
             key=lambda x: -x[1][1]
@@ -830,7 +852,7 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
         rows = []
         # See the note in the Arjuna state summary: FA3 brackets that kept
         # their spend must still be ranked, or that spend leaves the table.
-        _cand = list(STATE_ORDER) + [b for b in FA3_BRACKETS if b in data]
+        _cand = state_candidates(data)
         ranked = sorted(
             [(st, data[st]) for st in _cand
              if st in data and (data[st][0] > 0 or data[st][3] > 0)],
@@ -939,8 +961,17 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
             })
 
         # State-wise growth
+        #
+        # Built from the states present in the data, not from STATE_ORDER
+        # alone: that list omits HYD, AP, TS and JH, so looping it drops
+        # those states from this table and its Overall row then disagrees
+        # with the per-state rows above it. See state_candidates().
         state_growth_rows = []
-        for st in STATE_ORDER:
+        _present = set()
+        for _d in (sc, tc):
+            if len(_d) > 0:
+                _present |= set(_d.state.dropna())
+        for st in state_candidates(_present):
             u_yest = state_units(sc, st)
             u_today = state_units(tc, st)
             if u_yest == 0 and u_today == 0:
