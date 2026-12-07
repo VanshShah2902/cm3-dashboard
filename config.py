@@ -100,3 +100,60 @@ CAMPAIGN_STATE_PATTERNS = [
     (r"\bhin\b|hindi\b|hindi |hindi", "NCR"),
     (r"\beng\b|english\b| eng | hin ", "NCR"),
 ]
+
+
+# ── FA3: bracket by campaign, state by pincode ──────────────────────────
+#
+# FA3's campaigns are named "North Camp" / "South Camp" and match none of
+# the CAMPAIGN_STATE_PATTERNS above, so classify_campaign_state() fell
+# through to its `return 'NCR'` default and the whole account reported as
+# Delhi NCR -- spend and orders alike. That was a fallback being read as a
+# fact: FA3 does not target NCR, it targets a half of the country.
+#
+# So FA3 is handled differently from every other account:
+#   * its campaigns carry a BRACKET (North / South), not a state
+#   * its orders take their REAL state from the Shopify pincode
+#   * its spend is split across those real states in proportion to the
+#     bracket's units in each state, so each state row keeps a usable CPT
+#     and the per-state spends still sum to FA3's actual spend
+FA3_CM3 = 'FA3'
+
+FA3_BRACKET_PATTERNS = [
+    (r'\bnorth\b|\bnth\b|\bn camp\b', 'FA3_N'),
+    (r'\bsouth\b|\bsth\b|\bs camp\b', 'FA3_S'),
+]
+
+# An FA3 campaign carrying neither marker is NOT guessed into a bracket --
+# it gets its own code so it stays visible instead of inflating North.
+FA3_BRACKET_FALLBACK = 'FA3_U'
+
+FA3_BRACKETS = ('FA3_N', 'FA3_S', 'FA3_U')
+
+FA3_BRACKET_LABELS = {
+    'FA3_N': 'North',
+    'FA3_S': 'South',
+    'FA3_U': 'Unbracketed',
+}
+
+# A bracket code survives as a segment in two cases, and this one label
+# has to read correctly for both:
+#   * the bracket spent money but had no orders to spread it across
+#   * an order in the bracket had a pincode we could not map to a state
+# Either way the row means "FA3 money or orders we could not place on the
+# map", and it must stay visible: the spend is real and the totals have to
+# include it. One label per code also keeps STATE_ABBR invertible, so
+# state_summary() can map the row back and never drops it.
+FA3_UNMAPPED_LABELS = {
+    'FA3_N': 'North (unmapped)',
+    'FA3_S': 'South (unmapped)',
+    'FA3_U': 'Unbracketed (unmapped)',
+}
+
+STATE_LABELS.update(FA3_UNMAPPED_LABELS)
+
+# STATE_ABBR was inverted from STATE_LABELS further up, before the FA3
+# labels existed. Rebuild it so state_summary() can map an FA3 no-order
+# row back to its code; otherwise the label falls through as its own key,
+# lands outside STATE_ORDER, and that bracket's spend disappears from the
+# State Summary total instead of being reported.
+STATE_ABBR = {v: k for k, v in STATE_LABELS.items()}

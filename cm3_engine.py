@@ -16,6 +16,8 @@ from config import (
     STATE_LABELS, STATE_ABBR, STATE_ORDER,
     CAMPAIGN_STATE_PATTERNS,
     CAMPAIGN_MILK_PATTERNS, CAMPAIGN_CORE_PATTERNS,
+    FA3_CM3, FA3_BRACKET_PATTERNS, FA3_BRACKET_FALLBACK, FA3_BRACKETS,
+    FA3_BRACKET_LABELS,
 )
 
 _MILK_RX = re.compile(CAMPAIGN_MILK_PATTERNS, re.I)
@@ -68,6 +70,34 @@ def classify_campaign_state(name):
     return 'NCR'
 
 
+def classify_fa3_bracket(name):
+    """Return FA3's bracket code ('FA3_N' / 'FA3_S') from the campaign name.
+
+    FA3 is split North/South rather than by state, and its campaigns say so
+    in their names ("North Camp", "South Camp"). A name carrying neither
+    marker is NOT guessed into a bracket -- it gets FA3_BRACKET_FALLBACK and
+    stays visible as its own line, because folding it into North would
+    silently move real spend into the wrong half of the country.
+    """
+    t = name.lower()
+    for pat, br in FA3_BRACKET_PATTERNS:
+        if re.search(pat, t):
+            return br
+    return FA3_BRACKET_FALLBACK
+
+
+def campaign_segment(account_cm3, name):
+    """The code a campaign's spend and orders are filed under.
+
+    Every account but FA3 is filed by state. FA3 is filed by bracket, and
+    its spend is redistributed to real states later from the pincodes on
+    its orders -- see split_fa3_spend().
+    """
+    if account_cm3 == FA3_CM3:
+        return classify_fa3_bracket(name)
+    return classify_campaign_state(name)
+
+
 def classify_campaign_kind(name):
     """Return 'milk' or 'core' from the campaign name.
 
@@ -81,6 +111,108 @@ def classify_campaign_kind(name):
     return 'core'
 
 
+def fa3_unit_shares(orders_df, fallback_df=None):
+    """Units per (bracket, kind, real state) for FA3's orders.
+
+    Returns {(bracket, kind): {state: units}}. fallback_df supplies the
+    shares for a slice that has FA3 spend but no FA3 orders of its own --
+    an hour that has started spending before its first order lands, say.
+    """
+    def _tally(d):
+        out = defaultdict(lambda: defaultdict(int))
+        if d is None or len(d) == 0 or 'fa3_bracket' not in d.columns:
+            return out
+        f = d[d.fa3_bracket.notna()]
+        for (br, kind, st), g in f.groupby(['fa3_bracket', 'kind', 'state']):
+            out[(br, kind)][st] += int(g.units.sum())
+        return out
+
+    shares = _tally(orders_df)
+    if fallback_df is not None:
+        for key, dist in _tally(fallback_df).items():
+            shares.setdefault(key, dist)
+    return shares
+
+
+def _fa3_allocate(spend, dist):
+    """Spread one bracket's spend over {state: units}.
+
+    Returns [(state, amount)] whose amounts sum to `spend` exactly -- the
+    largest state absorbs the remainder, so no paisa is created or lost by
+    rounding. Ordering is deterministic (units desc, then state) so the
+    same inputs always produce the same split.
+    """
+    total = sum(dist.values())
+    if total <= 0:
+        return []
+    ordered = sorted(dist.items(), key=lambda kv: (-kv[1], kv[0]))
+    parts, running = [], 0.0
+    for st, units in ordered[1:]:
+        amt = spend * units / total
+        running += amt
+        parts.append((st, amt))
+    parts.insert(0, (ordered[0][0], spend - running))
+    return parts
+
+
+def fa3_state_spend(spend_map, orders_df, fallback_df=None):
+    """FA3's spend resolved to (bracket, kind, state).
+
+    This is the single source of truth for the split. split_fa3_spend()
+    flattens it for the aggregate tables and the matrix reads it directly
+    for the North / South brackets, so the expandable rows and State
+    Summary can never disagree about a number.
+
+    Returns (per_state, unspread) where
+      per_state = {(bracket, kind): {state: spend}}
+      unspread  = {(bracket, kind): spend}   -- brackets with no orders
+    """
+    shares = fa3_unit_shares(orders_df, fallback_df)
+    per_state, unspread = {}, {}
+    for (acc, seg, kind), spend in spend_map.items():
+        if acc != FA3_CM3 or seg not in FA3_BRACKETS:
+            continue
+        parts = _fa3_allocate(spend, shares.get((seg, kind), {}))
+        if not parts:
+            unspread[(seg, kind)] = unspread.get((seg, kind), 0.0) + spend
+            continue
+        d = per_state.setdefault((seg, kind), {})
+        for st, amt in parts:
+            d[st] = d.get(st, 0.0) + amt
+    return per_state, unspread
+
+
+def split_fa3_spend(spend_map, orders_df, fallback_df=None):
+    """Replace FA3's bracket spend with per-state spend.
+
+    spend_map is {(acc, segment, kind): spend}. For FA3 the segment is a
+    bracket, and this spreads that bracket's spend across the states its
+    orders actually came from, weighted by units -- the agreed rule. Doing
+    it here, before any table is built, is what lets state_summary(),
+    State Growth and every CPT stay untouched: downstream code only ever
+    sees ordinary (FA3, <real state>, kind) entries.
+
+    A bracket with spend but no units keeps its spend on the bracket code,
+    so it still appears and still counts toward the totals. Spreading it
+    evenly would invent a geography the orders do not support.
+    """
+    per_state, unspread = fa3_state_spend(spend_map, orders_df, fallback_df)
+    out = {}
+    for (acc, seg, kind), spend in spend_map.items():
+        if acc == FA3_CM3 and seg in FA3_BRACKETS:
+            continue
+        k = (acc, seg, kind)
+        out[k] = out.get(k, 0.0) + spend
+    for (seg, kind), d in per_state.items():
+        for st, amt in d.items():
+            k = (FA3_CM3, st, kind)
+            out[k] = out.get(k, 0.0) + amt
+    for (seg, kind), amt in unspread.items():
+        k = (FA3_CM3, seg, kind)
+        out[k] = out.get(k, 0.0) + amt
+    return out
+
+
 def build_campaign_dict(spend_rows):
     """Build campaign dictionary from spend data.
     Returns list of campaign tuples: (cid, acc, state, kind, spend, 'Active', name)
@@ -90,7 +222,7 @@ def build_campaign_dict(spend_rows):
         cid = r['campaign_id']
         acc_name = r['account']
         cm3_acc = NAME_TO_CM3.get(acc_name, acc_name)
-        state = classify_campaign_state(r['campaign_name'])
+        state = campaign_segment(cm3_acc, r['campaign_name'])
         kind = classify_campaign_kind(r['campaign_name'])
 
         key = (cid, kind)
@@ -234,6 +366,16 @@ def process_orders(orders_data, campaign_list, date_str):
     camp_df = pd.DataFrame(campaign_list, columns=['cid', 'acc', 'state', 'kind', 'spend', 'deliv', 'name'])
 
     def pool_for(kind, state):
+        # FA3 is deliberately absent from every pool. Its campaigns carry a
+        # bracket (FA3_N / FA3_S), never a state code, so they match no
+        # `state` here and FA3 never receives a non-UTM order.
+        #
+        # That is the intent, not a side effect of the codes: a non-UTM
+        # order carries no evidence tying it to a North or South campaign.
+        # FA3 used to collect a share of the non-UTM NCR orders only because
+        # classify_campaign_state() defaulted it to NCR -- an accident of a
+        # fallback, not an attribution. Those orders now stay with the
+        # accounts that genuinely target NCR.
         c = camp_df[(camp_df.kind == kind) & (camp_df.state == state) & (camp_df.spend > 0)]
         ok = {'Acc 1', 'Acc 2', 'Acc 3', 'Acc 4', 'FA3', 'FA4', 'FA5'}
         c = c[c.acc.isin(ok)]
@@ -273,6 +415,28 @@ def process_orders(orders_data, campaign_list, date_str):
         if pin[:3] in pre3.index:
             return pre3.loc[pin[:3]].tolist(), pin
         return None, pin
+
+    # FA3: move each order to the state its pincode actually says.
+    #
+    # Every other account files an order under the state of the campaign
+    # that won it, because those campaigns target a state. FA3's target a
+    # half of the country, so the campaign cannot name the state -- only the
+    # delivery pincode can. df.state currently holds FA3's BRACKET (from
+    # campaign_segment); keep that in its own column and replace state with
+    # the real one, so the order lands in the Maharashtra / Karnataka / ...
+    # row it belongs to in State Summary and State Growth.
+    #
+    # An order whose pincode is unknown stays on its bracket rather than
+    # being dropped or guessed into a state.
+    df['fa3_bracket'] = None
+    _fa3 = df.state.isin(FA3_BRACKETS)
+    if _fa3.any():
+        df.loc[_fa3, 'fa3_bracket'] = df.loc[_fa3, 'state']
+        for i in df[_fa3].index:
+            pin = re.sub(r'\D', '', str(df.at[i, 'Shipping Zip']))[:6]
+            og = own_group(pin)
+            if og:
+                df.at[i, 'state'] = og
 
     # Allocate non-UTM orders
     assigned = {}
@@ -346,9 +510,17 @@ def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):
     hourly_spend = defaultdict(lambda: defaultdict(float))
     for r in hourly_spend_rows:
         cm3_acc = NAME_TO_CM3.get(r['account'], r['account'])
-        state = classify_campaign_state(r['campaign_name'])
+        state = campaign_segment(cm3_acc, r['campaign_name'])
         kind = classify_campaign_kind(r['campaign_name'])
         hourly_spend[r['hour']][(cm3_acc, state, kind)] += r['spend']
+
+    # Spread FA3's bracket spend to real states hour by hour, using that
+    # hour's own orders and falling back to the day's mix for an hour that
+    # has spent but not yet sold.
+    for h in list(hourly_spend):
+        h_orders = today_df[today_df.hour == h] if len(today_df) > 0 else today_df
+        hourly_spend[h] = split_fa3_spend(
+            dict(hourly_spend[h]), h_orders, fallback_df=today_df)
 
     slots = []
     for h in range(0, last_hour + 1):
@@ -410,8 +582,13 @@ def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):
             d = state_data[abbr]
             d[0] += r['orders']; d[1] += r['units']; d[2] += r['gross']; d[3] += r['raw_spend']
         state_rows = []
+        # STATE_ORDER plus any FA3 bracket that kept its spend because it
+        # had no orders to spread across. Without this the bracket's code
+        # sits outside STATE_ORDER and its spend is dropped from the table
+        # and from the total, understating FA3.
+        _cand = list(STATE_ORDER) + [b for b in FA3_BRACKETS if b in state_data]
         ranked = sorted(
-            [(st, state_data[st]) for st in STATE_ORDER if st in state_data and (state_data[st][0] > 0 or state_data[st][3] > 0)],
+            [(st, state_data[st]) for st in _cand if st in state_data and (state_data[st][0] > 0 or state_data[st][3] > 0)],
             key=lambda x: -x[1][1]
         )
         for rank, (st, d) in enumerate(ranked, 1):
@@ -489,8 +666,16 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
         last_time = None
         last_str = 'N/A'
 
-    # Campaign spend by (acc, state, kind)
-    camp_spend = camp_df.groupby(['acc', 'state', 'kind']).spend.sum()
+    # Campaign spend by (acc, state, kind).
+    #
+    # FA3's entries arrive keyed by BRACKET, not state, so they are spread
+    # across the states its orders actually came from before anything reads
+    # this map. Everything downstream -- the matrix, state_summary(), State
+    # Growth, every CPT -- then sees plain (acc, state, kind) keys and needs
+    # no FA3 special case of its own.
+    camp_spend = split_fa3_spend(
+        camp_df.groupby(['acc', 'state', 'kind']).spend.sum().to_dict(),
+        today_df)
 
     SEQ_STATES = ['MH', 'NCR', 'UP', 'WB', 'KA', 'TN', 'KL', 'BR', 'JH', 'APTS', 'RJ']
     ACC_ORDER = ['Acc 1', 'Acc 2', 'Acc 3', 'Acc 4', 'Flank MA 4', 'Flank RS NPD', 'FA3', 'FA4', 'FA5']
@@ -554,8 +739,11 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
             d[3] += r['raw_spend']
 
         rows = []
+        # See the note in the Arjuna state summary: FA3 brackets that kept
+        # their spend must still be ranked, or that spend leaves the table.
+        _cand = list(STATE_ORDER) + [b for b in FA3_BRACKETS if b in data]
         ranked = sorted(
-            [(st, data[st]) for st in STATE_ORDER
+            [(st, data[st]) for st in _cand
              if st in data and (data[st][0] > 0 or data[st][3] > 0)],
             key=lambda x: -x[1][1]
         )
