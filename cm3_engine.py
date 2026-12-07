@@ -213,6 +213,68 @@ def split_fa3_spend(spend_map, orders_df, fallback_df=None):
     return out
 
 
+def fa3_matrix_rows(od, per_state, unspread, kind, acc_label):
+    """FA3's matrix rows: one per (bracket, state), carrying the bracket.
+
+    No parent/bracket-total row is emitted here on purpose. state_summary()
+    and account_summary() both sum whatever rows they are given, so a
+    parent row holding its children's totals would double-count every FA3
+    number. The UI computes the bracket header from these children instead,
+    which also keeps the two in step by construction.
+
+    A state can appear under both brackets -- North and South can each sell
+    in Maharashtra -- so these rows are keyed by the pair, and the state's
+    own row in State Summary is the sum of them.
+    """
+    rows = []
+    tot = {'o': 0, 'u': 0, 'g': 0.0, 's': 0.0}
+    has_br = len(od) > 0 and 'fa3_bracket' in od.columns
+
+    for br in FA3_BRACKETS:
+        label = FA3_BRACKET_LABELS.get(br, br)
+        spends = dict(per_state.get((br, kind), {}))
+        if has_br:
+            o_br = od[od.fa3_bracket == br]
+            for st in o_br.state.dropna().unique():
+                spends.setdefault(st, 0.0)
+        else:
+            o_br = od.iloc[0:0] if len(od) > 0 else od
+
+        # Biggest state first, so the bracket reads top-down by size.
+        for st in sorted(spends, key=lambda x: (-spends.get(x, 0.0), str(x))):
+            o = o_br[o_br.state == st] if len(o_br) > 0 else o_br
+            spend = float(spends.get(st, 0.0))
+            n_orders = len(o) if len(o) > 0 else 0
+            units = int(o.units.sum()) if len(o) > 0 else 0
+            gross = float(o.Total.sum()) if len(o) > 0 else 0.0
+            if n_orders == 0 and spend <= 0:
+                continue
+            rows.append({
+                'segment': STATE_LABELS.get(st, st),
+                'orders': n_orders, 'units': units,
+                'cpt': round(spend * 1.18 / units) if units > 0 else 0,
+                'gross': round(gross), 'raw_spend': round(spend),
+                'account': acc_label, 'bracket': label,
+            })
+            tot['o'] += n_orders
+            tot['u'] += units
+            tot['g'] += gross
+            tot['s'] += spend
+
+        # Spend the bracket could not place on the map keeps its own line.
+        left = float(unspread.get((br, kind), 0.0))
+        if left > 0:
+            rows.append({
+                'segment': STATE_LABELS.get(br, br),
+                'orders': 0, 'units': 0, 'cpt': 0,
+                'gross': 0, 'raw_spend': round(left),
+                'account': acc_label, 'bracket': label,
+            })
+            tot['s'] += left
+
+    return rows, tot
+
+
 def build_campaign_dict(spend_rows):
     """Build campaign dictionary from spend data.
     Returns list of campaign tuples: (cid, acc, state, kind, spend, 'Active', name)
@@ -517,10 +579,13 @@ def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):
     # Spread FA3's bracket spend to real states hour by hour, using that
     # hour's own orders and falling back to the day's mix for an hour that
     # has spent but not yet sold.
+    fa3_hour_view = {}
     for h in list(hourly_spend):
         h_orders = today_df[today_df.hour == h] if len(today_df) > 0 else today_df
-        hourly_spend[h] = split_fa3_spend(
-            dict(hourly_spend[h]), h_orders, fallback_df=today_df)
+        _raw = dict(hourly_spend[h])
+        hourly_spend[h] = split_fa3_spend(_raw, h_orders, fallback_df=today_df)
+        # Same allocation kept per bracket, for the nested slot rows.
+        fa3_hour_view[h] = fa3_state_spend(_raw, h_orders, fallback_df=today_df)
 
     slots = []
     for h in range(0, last_hour + 1):
@@ -540,6 +605,16 @@ def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):
             rows = []
             tot = {'o': 0, 'u': 0, 'g': 0.0, 's': 0.0}
             for acc in ACC_ORDER:
+                if acc == FA3_CM3:
+                    _ps, _un = fa3_hour_view.get(h, ({}, {}))
+                    f_rows, f_tot = fa3_matrix_rows(
+                        od[od.acc == acc] if len(od) > 0 else od,
+                        _ps, _un, kind, CM3_TO_SHORT.get(acc, acc))
+                    rows.extend(f_rows)
+                    for _k in ('o', 'u', 'g', 's'):
+                        tot[_k] += f_tot[_k]
+                    continue
+
                 states = list(SEQ_STATES)
                 if len(od) > 0:
                     have = set(od[od.acc == acc].state.dropna())
@@ -673,9 +748,12 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
     # this map. Everything downstream -- the matrix, state_summary(), State
     # Growth, every CPT -- then sees plain (acc, state, kind) keys and needs
     # no FA3 special case of its own.
-    camp_spend = split_fa3_spend(
-        camp_df.groupby(['acc', 'state', 'kind']).spend.sum().to_dict(),
-        today_df)
+    _raw_spend = camp_df.groupby(['acc', 'state', 'kind']).spend.sum().to_dict()
+    camp_spend = split_fa3_spend(_raw_spend, today_df)
+    # The same allocation, kept per bracket, so the matrix can nest states
+    # under North / South. Both come from fa3_state_spend(), so the nested
+    # rows and the flat aggregates cannot disagree.
+    fa3_per_state, fa3_unspread = fa3_state_spend(_raw_spend, today_df)
 
     SEQ_STATES = ['MH', 'NCR', 'UP', 'WB', 'KA', 'TN', 'KL', 'BR', 'JH', 'APTS', 'RJ']
     ACC_ORDER = ['Acc 1', 'Acc 2', 'Acc 3', 'Acc 4', 'Flank MA 4', 'Flank RS NPD', 'FA3', 'FA4', 'FA5']
@@ -692,6 +770,17 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
         od = today_df[today_df.kind == kind] if len(today_df) > 0 else pd.DataFrame()
 
         for acc in ACC_ORDER:
+            if acc == FA3_CM3:
+                # FA3 is nested by bracket, not listed by state.
+                f_rows, f_tot = fa3_matrix_rows(
+                    od[od.acc == acc] if len(od) > 0 else od,
+                    fa3_per_state, fa3_unspread, kind,
+                    CM3_TO_SHORT.get(acc, acc))
+                rows.extend(f_rows)
+                for k_, k2 in (('o', 'o'), ('u', 'u'), ('g', 'g'), ('s', 's')):
+                    tot[k_] += f_tot[k2]
+                continue
+
             states = list(SEQ_STATES)
             if len(od) > 0:
                 have = set(od[od.acc == acc].state.dropna())

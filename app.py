@@ -304,6 +304,28 @@ thead th.num { text-align: right; }
 tbody td { padding: 8px 12px; border-top: 1px solid var(--border); white-space: nowrap; }
 tbody td.num { text-align: right; font-variant-numeric: tabular-nums; }
 tbody tr:hover { background: rgba(108, 140, 255, 0.06); }
+
+/* FA3's North / South bracket rows. The header row is a button: clicking
+   or pressing Enter/Space reveals the states inside the bracket. */
+tbody tr.fa3-head { cursor: pointer; }
+tbody tr.fa3-head:focus-visible {
+  outline: 2px solid var(--accent, #6c8cff);
+  outline-offset: -2px;
+}
+tbody tr.fa3-head .caret {
+  display: inline-block;
+  transition: transform 0.12s ease;
+  opacity: 0.75;
+}
+tbody tr.fa3-head.open .caret { transform: rotate(90deg); }
+/* The states behind the bracket, so the row is readable unexpanded. */
+tbody tr.fa3-head .fa3-states {
+  opacity: 0.6;
+  font-size: 0.92em;
+  white-space: normal;
+}
+tbody tr.fa3-kid > td { background: rgba(108, 140, 255, 0.04); }
+tbody td.fa3-indent { padding-left: 32px; }
 tfoot td { padding: 10px 12px; border-top: 2px solid var(--border); font-weight: 700; background: var(--bg3); }
 tfoot td.num { text-align: right; }
 
@@ -627,15 +649,92 @@ function render(d, which) {
   el.innerHTML = html;
 }
 
+// FA3 is reported by bracket (North / South), not by state, because its
+// campaigns target a half of the country. The engine hands us one row per
+// (bracket, state) with a `bracket` field set, and deliberately no parent
+// row -- a parent carrying its children's totals would be double-counted
+// by every aggregate that sums these rows. So the bracket header is
+// computed here from its own children, which also means the header and
+// the rows under it can never drift apart.
+function fa3Group(rows, gid) {
+  const sum = (k) => rows.reduce((a, r) => a + (r[k] || 0), 0);
+  const o = sum('orders'), u = sum('units');
+  const g = sum('gross'), sp = sum('raw_spend');
+  // CPT is derived, never summed: it is spend x 1.18 / units.
+  const cpt = u > 0 ? Math.round(sp * 1.18 / u) : 0;
+  const label = rows[0].bracket;
+  // The states inside this bracket, biggest first -- the bracket summary
+  // the states sit behind, so the row reads without expanding it.
+  const inner = rows.filter(r => r.units > 0).map(r => r.segment).join(', ');
+
+  let h = `<tr class="fa3-head" data-g="${gid}" role="button" tabindex="0"`
+        + ` aria-expanded="false" title="Click to show the states">`
+        + `<td><span class="caret">&#9656;</span> <b>${label}</b>`
+        + (inner ? ` <span class="fa3-states">(${inner})</span>` : '')
+        + `</td>`
+        + `<td class="num">${o}</td><td class="num">${u}</td>`
+        + `<td class="num"><b>${F(cpt)}</b></td>`
+        + `<td class="num">${F(g)}</td><td class="num">${F(Math.round(sp))}</td>`
+        + `<td>${rows[0].account}</td></tr>`;
+  for (const r of rows) {
+    h += `<tr class="fa3-kid g${gid}" hidden>`
+       + `<td class="fa3-indent">${r.segment}</td>`
+       + `<td class="num">${r.orders}</td><td class="num">${r.units}</td>`
+       + `<td class="num"><b>${F(r.cpt)}</b></td>`
+       + `<td class="num">${F(r.gross)}</td><td class="num">${F(r.raw_spend)}</td>`
+       + `<td>${r.account}</td></tr>`;
+  }
+  return h;
+}
+
+// Delegated once, so tables re-rendered later keep working without
+// rebinding. Toggling `hidden` rather than style.display keeps the rows
+// out of the accessibility tree too.
+if (!window.__fa3Bound) {
+  window.__fa3Bound = true;
+  const toggle = (head) => {
+    const gid = head.dataset.g;
+    const open = head.getAttribute('aria-expanded') === 'true';
+    head.setAttribute('aria-expanded', open ? 'false' : 'true');
+    head.classList.toggle('open', !open);
+    document.querySelectorAll('.fa3-kid.g' + gid)
+            .forEach(el => { el.hidden = open; });
+  };
+  document.addEventListener('click', (e) => {
+    const head = e.target.closest && e.target.closest('.fa3-head');
+    if (head) toggle(head);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const head = e.target.closest && e.target.closest('.fa3-head');
+    if (head) { e.preventDefault(); toggle(head); }
+  });
+}
+
+let __fa3Gid = 0;
+
 function matrixTable(t, title) {
   if (!t.rows.length && t.totals.u === 0) return '';
   let h = `<div class="section"><div class="section-title">${title} <span class="badge">${t.totals.u} units</span></div>`;
   h += '<div class="tbl-wrap"><table><thead><tr>';
   h += '<th>Segment</th><th class="num">Orders</th><th class="num">Units</th><th class="num">CPT</th><th class="num">Gross</th><th class="num">Raw Spend</th><th>Account</th>';
   h += '</tr></thead><tbody>';
+  let pend = [];
+  const flush = () => {
+    if (pend.length) { h += fa3Group(pend, ++__fa3Gid); pend = []; }
+  };
   for (const r of t.rows) {
+    if (r.bracket) {
+      // Rows arrive grouped by bracket; a change of bracket closes the
+      // previous group.
+      if (pend.length && pend[0].bracket !== r.bracket) flush();
+      pend.push(r);
+      continue;
+    }
+    flush();
     h += `<tr><td>${r.segment}</td><td class="num">${r.orders}</td><td class="num">${r.units}</td><td class="num"><b>${F(r.cpt)}</b></td><td class="num">${F(r.gross)}</td><td class="num">${F(r.raw_spend)}</td><td>${r.account}</td></tr>`;
   }
+  flush();
   h += '</tbody><tfoot><tr>';
   h += `<td><b>Total</b></td><td class="num">${t.totals.o}</td><td class="num">${t.totals.u}</td><td class="num"><b>${F(t.totals.cpt)}</b></td><td class="num">${F(Math.round(t.totals.g))}</td><td class="num">${F(Math.round(t.totals.s))}</td><td></td>`;
   h += '</tr></tfoot></table></div></div>';
