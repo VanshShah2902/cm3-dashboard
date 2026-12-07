@@ -132,13 +132,27 @@ def test_matrix_and_state_summary_agree():
     check("spend within rounding", ss['totals']['raw_spend'],
           round(m['totals']['s']), tol=len(ss['rows']))
 
+    # AP / TS / HYD are reported as APTS and JH as BR -- one row per
+    # region, whether the state came from a campaign name or a pincode.
+    # They must be counted, but NOT on rows of their own: three lines for
+    # one region is what this replaced.
     present = {r['state'] for r in ss['rows']}
+    for code in ('APTS', 'BR'):
+        check(f"{code} present in State Summary", code in present, True)
     for code in ('AP', 'TS', 'HYD', 'JH'):
-        check(f"{code} survives into State Summary", code in present, True)
+        check(f"{code} folded away, not its own row", code in present, False)
+
+    apts = next(r for r in ss['rows'] if r['state'] == 'APTS')
+    check("APTS carries the AP+TS+HYD units", apts['units'], 16)
+    br = next(r for r in ss['rows'] if r['state'] == 'BR')
+    check("BR carries the Jharkhand units", br['units'], 4)
 
     growth = {r['state'] for r in t['table7']['rows']}
+    for label in ('APTS', 'Bihar'):
+        check(f"{label} present in State Growth", label in growth, True)
     for label in ('Andhra Pradesh', 'Telangana', 'Hyderabad', 'Jharkhand'):
-        check(f"{label} survives into State Growth", label in growth, True)
+        check(f"{label} not a separate State Growth row",
+              label in growth, False)
 
 
 def test_no_double_counting():

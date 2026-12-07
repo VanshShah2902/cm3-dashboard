@@ -18,6 +18,7 @@ from config import (
     CAMPAIGN_MILK_PATTERNS, CAMPAIGN_CORE_PATTERNS,
     FA3_CM3, FA3_BRACKET_PATTERNS, FA3_BRACKET_FALLBACK, FA3_BRACKETS,
     FA3_BRACKET_LABELS,
+    canonical_state, STATE_CANONICAL,
 )
 
 _MILK_RX = re.compile(CAMPAIGN_MILK_PATTERNS, re.I)
@@ -520,7 +521,13 @@ def process_orders(orders_data, campaign_list, date_str):
             pin = re.sub(r'\D', '', str(df.at[i, 'Shipping Zip']))[:6]
             og = own_group(pin)
             if og:
-                df.at[i, 'state'] = og
+                # Fold to the code the dashboard reports in: own_group()
+                # separates Andhra, Telangana and Hyderabad, while every
+                # campaign-derived state calls that region APTS. Without
+                # this, FA3's southern orders opened AP and TS rows of
+                # their own underneath the APTS row -- one region on three
+                # lines.
+                df.at[i, 'state'] = canonical_state(og)
 
     # Allocate non-UTM orders
     assigned = {}
@@ -675,7 +682,9 @@ def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):
         # State summary from core
         state_data = defaultdict(lambda: [0, 0, 0.0, 0.0])
         for r in core_rows:
-            abbr = STATE_ABBR.get(r['segment'], r['segment'])
+            # canonical_state() so AP / TS / HYD land on the APTS row and
+            # JH on BR, whichever path produced the code.
+            abbr = canonical_state(STATE_ABBR.get(r['segment'], r['segment']))
             d = state_data[abbr]
             d[0] += r['orders']; d[1] += r['units']; d[2] += r['gross']; d[3] += r['raw_spend']
         state_rows = []
@@ -842,7 +851,8 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
     def state_summary(matrix_rows):
         data = defaultdict(lambda: [0, 0, 0.0, 0.0])
         for r in matrix_rows:
-            abbr = STATE_ABBR.get(r['segment'], r['segment'])
+            # See the note in the Arjuna state summary.
+            abbr = canonical_state(STATE_ABBR.get(r['segment'], r['segment']))
             d = data[abbr]
             d[0] += r['orders']
             d[1] += r['units']
@@ -909,11 +919,20 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
         return int(d[d.acc == acc_code].units.sum())
 
     def state_units(d, st_code):
+        """Units in a state, counting the finer pincode codes under it.
+
+        An order's state can be AP / TS / HYD / JH when it came from a
+        pincode rather than a campaign name. Those are reported as APTS
+        and BR, so match on the canonical code or State Growth shows a
+        region twice and its Overall row stops matching the rows above.
+        """
         if len(d) == 0:
             return 0
         if st_code is None:
             return int(d.units.sum())
-        return int(d[d.state == st_code].units.sum())
+        codes = {st_code} | {k for k, v in STATE_CANONICAL.items()
+                             if v == st_code}
+        return int(d[d.state.isin(codes)].units.sum())
 
     def pct_change(a, b):
         if a > 0:
@@ -970,7 +989,7 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
         _present = set()
         for _d in (sc, tc):
             if len(_d) > 0:
-                _present |= set(_d.state.dropna())
+                _present |= {canonical_state(x) for x in _d.state.dropna()}
         for st in state_candidates(_present):
             u_yest = state_units(sc, st)
             u_today = state_units(tc, st)

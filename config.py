@@ -157,3 +157,28 @@ STATE_LABELS.update(FA3_UNMAPPED_LABELS)
 # lands outside STATE_ORDER, and that bracket's spend disappears from the
 # State Summary total instead of being reported.
 STATE_ABBR = {v: k for k, v in STATE_LABELS.items()}
+
+
+# ── Pincode state codes -> the codes the dashboard reports in ───────────
+#
+# own_group() derives a state from the delivery pincode and distinguishes
+# Andhra (AP), Telangana (TS), Hyderabad (HYD) and Jharkhand (JH). The
+# rest of the dashboard does not: CAMPAIGN_STATE_PATTERNS folds Andhra,
+# Telangana and Hyderabad into the single APTS bucket and Jharkhand into
+# BR, and STATE_ORDER lists only APTS and BR.
+#
+# Leaving the finer codes in place put AP and TS on their own rows beneath
+# APTS in State Summary -- the same region counted on three lines instead
+# of one. Folding them here keeps one row per reporting region however the
+# state was derived, from a campaign name or from a pincode.
+STATE_CANONICAL = {
+    'AP': 'APTS',
+    'TS': 'APTS',
+    'HYD': 'APTS',
+    'JH': 'BR',
+}
+
+
+def canonical_state(code):
+    """The code a state is reported under. Unknown codes pass through."""
+    return STATE_CANONICAL.get(code, code)
