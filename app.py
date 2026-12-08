@@ -129,32 +129,64 @@ def get_delta(date_str=None, fresh=False):
 CVR_MAX_DATES = 3
 
 
-def _cvr_one_day(date_str):
-    """Per-account CVR inputs for a single date.
+_acct_days = {}
+_acct_lock = threading.Lock()
 
-    Shopify order counts come from _get_shared_data, which is cached per
-    date and shared with the AT/MT tab, so only the account-level CVR call
-    is extra work here.
+
+def _account_day(date_str):
+    """Per-account panel and real figures for one date.
+
+    Shared by the CVR and the CPT tab, because both need the same
+    account-level Meta call and the same Shopify frame. fetch_meta_cvr
+    costs one request per account, so the result is cached per date rather
+    than fetched again when the other tab is opened. Shopify order counts
+    come from _get_shared_data, which is itself cached per date and shared
+    with the AT/MT tab.
+
+    Orders count transactions and units count what was in them; CVR uses
+    the first and CPT the second, so both are carried here.
     """
+    with _acct_lock:
+        hit = _acct_days.get(date_str)
+        if hit and (time.time() - hit['ts']) < 90:
+            return hit['data']
+
     from config import CM3_TO_SHORT
 
     cvr = fetch_meta_cvr(date_str)
     df = _get_shared_data(date_str)['today_df']
 
-    orders_by_acc = {}
+    orders_by_acc, units_by_acc = {}, {}
     if len(df) > 0:
         for acc, grp in df.groupby('acc'):
-            orders_by_acc[CM3_TO_SHORT.get(acc, acc)] = len(grp)
+            short = CM3_TO_SHORT.get(acc, acc)
+            orders_by_acc[short] = len(grp)
+            units_by_acc[short] = int(grp.units.sum())
 
-    return {'by_acc': {r['short']: r for r in cvr}, 'orders': orders_by_acc}
+    data = {'by_acc': {r['short']: r for r in cvr},
+            'orders': orders_by_acc, 'units': units_by_acc}
+    with _acct_lock:
+        _acct_days[date_str] = {'data': data, 'ts': time.time()}
+    return data
+
+
+def _forget_account_days(dates):
+    """Drop the cached per-date figures so a refresh really refetches."""
+    with _acct_lock:
+        for d in dates:
+            _acct_days.pop(d, None)
+
+
+ACC_SHORT_ORDER = ['MA1', 'MA2', 'MA3', 'MA4',
+                   'FA1', 'FA2', 'FA3', 'FA4', 'FA5']
 
 
 def _run_cvr(dates):
     """CVR per account across 1-3 dates, oldest first."""
     print(f"[CVR] Fetching Meta CVR for {', '.join(dates)}...")
-    days = [_cvr_one_day(d) for d in dates]
+    days = [_account_day(d) for d in dates]
 
-    acc_order = ['MA1', 'MA2', 'MA3', 'MA4', 'FA1', 'FA2', 'FA3', 'FA4', 'FA5']
+    acc_order = ACC_SHORT_ORDER
     rows = []
     tots = [{'clicks': 0, 'purch': 0, 'orders': 0, 'spend': 0} for _ in dates]
 
@@ -216,6 +248,7 @@ def get_cvr(dates=None, fresh=False):
         with _shared_lock:
             for d in dates:
                 _shared.pop(d, None)
+        _forget_account_days(dates)
 
     cache_key = 'cvr_' + ','.join(dates)
     if not fresh:
@@ -225,6 +258,117 @@ def get_cvr(dates=None, fresh=False):
                 return cached['data']
 
     data = _run_cvr(dates)
+    with _cache_lock:
+        _cache[cache_key] = {'data': data, 'ts': time.time()}
+    return data
+
+
+def _run_cpt(dates):
+    """Panel CPT against real CPT, per account, across 1-3 dates.
+
+    Both sides divide the same GST-inclusive spend, so the only thing that
+    differs between them is what counts as a sale:
+
+        panel CPT = spend x 1.18 / Meta purchases
+        real  CPT = spend x 1.18 / Shopify units
+
+    Real CPT is the definition used everywhere else in this dashboard
+    (cm3_engine computes spend * 1.18 / units in every table), so the CPT
+    column here agrees with the CPT column on the AT, MT, state and
+    account tabs rather than quietly meaning something else.
+
+    Putting ex-GST spend on the panel side would open an 18% gap between
+    the two numbers that has nothing to do with attribution, which is the
+    one thing this comparison is for.
+
+    Note the denominators are not like for like, and deliberately so:
+    Meta counts purchase events, Shopify units counts items sold. A basket
+    of two shifts real CPT down without Meta seeing anything different.
+    That is the same asymmetry the CVR tab already has between purchases
+    and orders.
+    """
+    print(f"[CPT] Fetching Meta figures for {', '.join(dates)}...")
+    days = [_account_day(d) for d in dates]
+
+    rows = []
+    tots = [{'spend': 0.0, 'purch': 0, 'units': 0, 'orders': 0}
+            for _ in dates]
+
+    def _cell(spend, purch, units, orders):
+        gst = spend * 1.18
+        return {
+            'spend': round(spend),
+            'purch': purch,
+            'units': units,
+            'orders': orders,
+            # Derived, never summed -- a total CPT is the total spend over
+            # the total units, not the mean of the rows above it.
+            'panel': round(gst / purch) if purch > 0 else 0,
+            'real': round(gst / units) if units > 0 else 0,
+        }
+
+    for short in ACC_SHORT_ORDER:
+        cells = []
+        has_data = False
+        for day in days:
+            a = day['by_acc'].get(short, {})
+            spend = a.get('spend', 0) or 0
+            purch = a.get('purchases', 0)
+            units = day['units'].get(short, 0)
+            orders = day['orders'].get(short, 0)
+            if spend or purch or units:
+                has_data = True
+            cells.append(_cell(spend, purch, units, orders))
+
+        if not has_data:
+            continue
+
+        rows.append({'account': short, 'cells': cells})
+        for i, day in enumerate(days):
+            a = day['by_acc'].get(short, {})
+            tots[i]['spend'] += a.get('spend', 0) or 0
+            tots[i]['purch'] += a.get('purchases', 0)
+            tots[i]['units'] += day['units'].get(short, 0)
+            tots[i]['orders'] += day['orders'].get(short, 0)
+
+    totals = [_cell(t['spend'], t['purch'], t['units'], t['orders'])
+              for t in tots]
+
+    def _label(d):
+        dt = datetime.strptime(d, '%Y-%m-%d')
+        return f"{dt.day} {dt.strftime('%b')}"
+
+    return {
+        'dates': [{'date': d, 'label': _label(d)} for d in dates],
+        'rows': rows,
+        'totals': totals,
+    }
+
+
+def get_cpt(dates=None, fresh=False):
+    """CPT for a list of dates (defaults to yesterday + today)."""
+    now = _ist_now()
+    if not dates:
+        today = now.strftime('%Y-%m-%d')
+        yest = (now - timedelta(days=1)).strftime('%Y-%m-%d')
+        dates = [yest, today]
+
+    dates = sorted(dict.fromkeys(dates))[:CVR_MAX_DATES]
+
+    if fresh:
+        with _shared_lock:
+            for d in dates:
+                _shared.pop(d, None)
+        _forget_account_days(dates)
+
+    cache_key = 'cpt_' + ','.join(dates)
+    if not fresh:
+        with _cache_lock:
+            cached = _cache.get(cache_key)
+            if cached and (time.time() - cached['ts']) < 90:
+                return cached['data']
+
+    data = _run_cpt(dates)
     with _cache_lock:
         _cache[cache_key] = {'data': data, 'ts': time.time()}
     return data
@@ -389,6 +533,7 @@ tfoot td.num { text-align: right; }
     <button class="tab" id="tabMt" onclick="switchTab('mt')">MT</button>
     <button class="tab" id="tabDelta" onclick="switchTab('delta')">Delta (Hourly)</button>
     <button class="tab" id="tabCvr" onclick="switchTab('cvr')">CVR</button>
+    <button class="tab" id="tabCpt" onclick="switchTab('cpt')">CPTs</button>
     <button class="tab" id="tabTop20" onclick="switchTab('top20')">Top 20</button>
   </div>
   <div id="content">
@@ -414,6 +559,7 @@ function switchTab(tab) {
   document.getElementById('tabMt').classList.toggle('active', tab === 'mt');
   document.getElementById('tabDelta').classList.toggle('active', tab === 'delta');
   document.getElementById('tabCvr').classList.toggle('active', tab === 'cvr');
+  document.getElementById('tabCpt').classList.toggle('active', tab === 'cpt');
   document.getElementById('tabTop20').classList.toggle('active', tab === 'top20');
   loadCurrent();
 }
@@ -430,6 +576,7 @@ async function loadCurrent() {
   if (currentTab === 'at' || currentTab === 'mt') await loadCm3();
   else if (currentTab === 'delta') await loadDelta();
   else if (currentTab === 'cvr') await loadCvr();
+  else if (currentTab === 'cpt') await loadCpt();
   else if (currentTab === 'top20') await loadTop20();
   isFresh = false;
 }
@@ -488,10 +635,18 @@ async function loadDelta() {
   }
 }
 
-// CVR compares up to 3 dates; empty slots are ignored.
+// The CVR and CPT tabs each compare up to 3 dates; empty slots are
+// ignored. They keep separate selections -- changing the dates on one
+// must not move the other -- but share the picker, so the two cannot
+// drift apart in behaviour. `kind` namespaces the input ids.
 let cvrDates = null;
+let cptDates = null;
 
-function defaultCvrDates() {
+const getDates = kind => kind === 'cvr' ? cvrDates : cptDates;
+function setDates(kind, v) { if (kind === 'cvr') cvrDates = v; else cptDates = v; }
+const loadFor = kind => kind === 'cvr' ? loadCvr() : loadCpt();
+
+function defaultDates() {
   const base = datePick() ? new Date(datePick() + 'T00:00:00') : new Date();
   // Format in local time — toISOString() would shift IST back a day
   const pad = n => String(n).padStart(2, '0');
@@ -501,27 +656,51 @@ function defaultCvrDates() {
   return [iso(prev), iso(base), ''];
 }
 
-function applyCvrDates() {
+function applyDates(kind) {
   const picked = [0, 1, 2]
-    .map(i => (document.getElementById('cvrDate' + i) || {}).value || '')
+    .map(i => (document.getElementById(kind + 'Date' + i) || {}).value || '')
     .filter(Boolean);
   if (!picked.length) {
-    alertInline('Pick at least one date');
+    alertInline(kind, 'Pick at least one date');
     return;
   }
-  cvrDates = [picked[0] || '', picked[1] || '', picked[2] || ''];
-  loadCvr();
+  setDates(kind, [picked[0] || '', picked[1] || '', picked[2] || '']);
+  loadFor(kind);
 }
 
-function alertInline(msg) {
-  const w = document.getElementById('cvrWarn');
+function alertInline(kind, msg) {
+  const w = document.getElementById(kind + 'Warn');
   if (w) { w.textContent = msg; w.style.display = 'block'; }
+}
+
+function datesPicker(kind) {
+  const d = getDates(kind);
+  const v = i => (d && d[i]) ? d[i] : '';
+  let h = '<div class="section"><div class="section-title">Compare Dates ' +
+          '<span class="badge">up to 3</span></div>';
+  h += '<div class="cvr-picker">';
+  for (let i = 0; i < 3; i++) {
+    h += `<label>Date ${i + 1}${i === 2 ? ' (optional)' : ''}` +
+         `<input type="date" id="${kind}Date${i}" class="date-pick" value="${v(i)}"></label>`;
+  }
+  h += `<button class="btn btn-primary" onclick="applyDates('${kind}')">Apply</button>`;
+  h += `<button class="btn btn-secondary" onclick="setDates('${kind}', defaultDates()); loadFor('${kind}')">Reset</button>`;
+  h += `</div><div id="${kind}Warn" class="cvr-warn" style="display:none"></div></div>`;
+  return h;
+}
+
+// Keep a tab's picker in step with the dates the server actually used.
+function syncDates(kind, dates) {
+  if (!dates.length) return;
+  setDates(kind, [dates[0] ? dates[0].date : '',
+                  dates[1] ? dates[1].date : '',
+                  dates[2] ? dates[2].date : '']);
 }
 
 async function loadCvr() {
   const seq = newLoad();
   const el = document.getElementById('content');
-  if (!cvrDates) cvrDates = defaultCvrDates();
+  if (!cvrDates) cvrDates = defaultDates();
   const picked = cvrDates.filter(Boolean);
   el.innerHTML = '<div class="loading"><div class="spinner"></div><div class="loading-text">Fetching CVR for ' + picked.length + ' date(s)...</div></div>';
   try {
@@ -538,34 +717,15 @@ async function loadCvr() {
   }
 }
 
-function cvrPicker() {
-  const v = i => (cvrDates && cvrDates[i]) ? cvrDates[i] : '';
-  let h = '<div class="section"><div class="section-title">Compare Dates ' +
-          '<span class="badge">up to 3</span></div>';
-  h += '<div class="cvr-picker">';
-  for (let i = 0; i < 3; i++) {
-    h += `<label>Date ${i + 1}${i === 2 ? ' (optional)' : ''}` +
-         `<input type="date" id="cvrDate${i}" class="date-pick" value="${v(i)}"></label>`;
-  }
-  h += '<button class="btn btn-primary" onclick="applyCvrDates()">Apply</button>';
-  h += '<button class="btn btn-secondary" onclick="cvrDates=defaultCvrDates();loadCvr()">Reset</button>';
-  h += '</div><div id="cvrWarn" class="cvr-warn" style="display:none"></div></div>';
-  return h;
-}
-
 function renderCvr(d) {
   const el = document.getElementById('content');
   const P = v => v != null ? v.toFixed(2) + '%' : '—';
   const cls = v => v >= 2 ? 'up' : v < 1 ? 'down' : '';
   const dates = d.dates || [];
 
-  // Keep the picker in sync with what the server actually used
-  if (dates.length) {
-    cvrDates = [dates[0] ? dates[0].date : '', dates[1] ? dates[1].date : '',
-                dates[2] ? dates[2].date : ''];
-  }
+  syncDates('cvr', dates);
 
-  let html = cvrPicker();
+  let html = datesPicker('cvr');
 
   if (!d.rows || d.rows.length === 0) {
     html += '<div class="loading"><div class="loading-text">No CVR data for these dates.</div></div>';
@@ -607,6 +767,96 @@ function renderCvr(d) {
     html += '</tr></tfoot>';
   }
   html += '</table></div></div>';
+  el.innerHTML = html;
+}
+
+async function loadCpt() {
+  const seq = newLoad();
+  const el = document.getElementById('content');
+  if (!cptDates) cptDates = defaultDates();
+  const picked = cptDates.filter(Boolean);
+  el.innerHTML = '<div class="loading"><div class="spinner"></div><div class="loading-text">Fetching CPT for ' + picked.length + ' date(s)...</div></div>';
+  try {
+    let url = '/api/cpt?dates=' + encodeURIComponent(picked.join(','));
+    if (isFresh) url += '&fresh=1';
+    const r = await fetch(url);
+    const j = await r.json();
+    if (j.error) throw new Error(j.error);
+    if (stale(seq)) return;
+    renderCpt(j);
+  } catch(e) {
+    if (stale(seq)) return;
+    el.innerHTML = `<div class="loading"><div class="loading-text" style="color:var(--red)">Error: ${e.message}</div></div>`;
+  }
+}
+
+function renderCpt(d) {
+  const el = document.getElementById('content');
+  const R = v => v ? '\u20b9' + v.toLocaleString('en-IN') : '\u2014';
+  const dates = d.dates || [];
+
+  // Real CPT is read against this account's own panel CPT, because the
+  // gap between them is the whole point of the tab. A real CPT at or
+  // below panel means Shopify found at least as many sales as Meta
+  // claimed; well above it means Meta is counting conversions we cannot
+  // see in orders. A flat rupee threshold would be meaningless across
+  // accounts whose CPTs differ by an order of magnitude.
+  const gapCls = (panel, real) => {
+    if (!panel || !real) return '';
+    if (real <= panel) return 'up';
+    return real >= panel * 1.5 ? 'down' : '';
+  };
+
+  syncDates('cpt', dates);
+
+  let html = datesPicker('cpt');
+
+  if (!d.rows || d.rows.length === 0) {
+    html += '<div class="loading"><div class="loading-text">No CPT data for these dates.</div></div>';
+    el.innerHTML = html;
+    return;
+  }
+
+  html += '<div class="section"><div class="section-title">Cost Per Transaction ' +
+          '<span class="badge">incl. 18% GST</span></div>';
+  html += '<div class="tbl-wrap"><table><thead>';
+  html += '<tr><th rowspan="2">Account</th>';
+  for (const dt of dates) {
+    html += `<th colspan="5" style="text-align:center;border-bottom:1px solid var(--border)">${dt.label}</th>`;
+  }
+  html += '</tr><tr>';
+  for (const _ of dates) {
+    html += '<th class="num">Spend</th><th class="num">Purch</th>' +
+            '<th class="num">Panel CPT</th>' +
+            '<th class="num">Units</th><th class="num">Real CPT</th>';
+  }
+  html += '</tr></thead><tbody>';
+
+  const cells = c =>
+    `<td class="num">${R(c.spend)}</td>` +
+    `<td class="num">${F(c.purch)}</td>` +
+    `<td class="num"><b>${R(c.panel)}</b></td>` +
+    `<td class="num">${F(c.units)}</td>` +
+    `<td class="num ${gapCls(c.panel, c.real)}"><b>${R(c.real)}</b></td>`;
+
+  for (const r of d.rows) {
+    html += `<tr><td><b>${r.account}</b></td>`;
+    for (const c of r.cells) html += cells(c);
+    html += '</tr>';
+  }
+  html += '</tbody>';
+
+  if (d.totals && d.totals.length) {
+    html += '<tfoot><tr><td><b>Total</b></td>';
+    for (const c of d.totals) html += cells(c);
+    html += '</tr></tfoot>';
+  }
+  html += '</table></div>';
+  html += '<div style="margin-top:8px;font-size:0.75rem;color:var(--fg2)">' +
+          'Panel CPT = spend &times; 1.18 &divide; Meta purchases &nbsp;&bull;&nbsp; ' +
+          'Real CPT = spend &times; 1.18 &divide; Shopify units, the same CPT ' +
+          'the AT, MT, state and account tabs show.</div>';
+  html += '</div>';
   el.innerHTML = html;
 }
 
@@ -1079,10 +1329,16 @@ def api_delta():
         return jsonify({'error': str(e)}), 500
 
 
-@app.route('/api/cvr')
-def api_cvr():
-    # ?dates=YYYY-MM-DD,YYYY-MM-DD[,YYYY-MM-DD] — ?date= still means
-    # that date compared against the day before it.
+def _dates_from_args():
+    """Read ?dates= / ?date= for the compare-dates tabs.
+
+    Returns (dates, error). `error` is a ready (payload, status) pair when
+    the request is malformed, and None otherwise. Shared by the CVR and
+    CPT tabs so the two cannot disagree about what a valid request is.
+
+    ?dates=YYYY-MM-DD[,YYYY-MM-DD[,YYYY-MM-DD]] — ?date= still means that
+    date compared against the day before it.
+    """
     raw = request.args.get('dates', '')
     if raw:
         dates = [d.strip() for d in raw.split(',') if d.strip()]
@@ -1092,7 +1348,7 @@ def api_cvr():
             try:
                 dt = datetime.strptime(date_str, '%Y-%m-%d')
             except ValueError:
-                return jsonify({'error': 'Invalid date format, use YYYY-MM-DD'}), 400
+                return None, ({'error': 'Invalid date format, use YYYY-MM-DD'}, 400)
             dates = [(dt - timedelta(days=1)).strftime('%Y-%m-%d'), date_str]
         else:
             dates = []
@@ -1101,13 +1357,37 @@ def api_cvr():
         try:
             datetime.strptime(d, '%Y-%m-%d')
         except ValueError:
-            return jsonify({'error': f'Invalid date: {d}. Use YYYY-MM-DD'}), 400
+            return None, ({'error': f'Invalid date: {d}. Use YYYY-MM-DD'}, 400)
     if len(dates) > CVR_MAX_DATES:
-        return jsonify({'error': f'Pick at most {CVR_MAX_DATES} dates'}), 400
+        return None, ({'error': f'Pick at most {CVR_MAX_DATES} dates'}, 400)
+    return dates, None
+
+
+@app.route('/api/cvr')
+def api_cvr():
+    dates, err = _dates_from_args()
+    if err:
+        return jsonify(err[0]), err[1]
 
     fresh = request.args.get('fresh') == '1'
     try:
         data = get_cvr(dates, fresh=fresh)
+        return jsonify(data)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/cpt')
+def api_cpt():
+    dates, err = _dates_from_args()
+    if err:
+        return jsonify(err[0]), err[1]
+
+    fresh = request.args.get('fresh') == '1'
+    try:
+        data = get_cpt(dates, fresh=fresh)
         return jsonify(data)
     except Exception as e:
         import traceback
