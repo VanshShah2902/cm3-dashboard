@@ -826,17 +826,20 @@ function renderCpt(d) {
   }
   html += '</tr><tr>';
   for (const _ of dates) {
-    html += '<th class="num">Spend</th><th class="num">Purch</th>' +
-            '<th class="num">Panel CPT</th>' +
-            '<th class="num">Units</th><th class="num">Real CPT</th>';
+    html += '<th class="num">Spend</th>' +
+            '<th class="num">Purch</th><th class="num">Units</th>' +
+            '<th class="num">Panel CPT</th><th class="num">Real CPT</th>';
   }
   html += '</tr></thead><tbody>';
 
+  // The two denominators sit together and the two CPTs sit together, so
+  // panel and real can be read against each other without the eye having
+  // to jump a column.
   const cells = c =>
     `<td class="num">${R(c.spend)}</td>` +
     `<td class="num">${F(c.purch)}</td>` +
-    `<td class="num"><b>${R(c.panel)}</b></td>` +
     `<td class="num">${F(c.units)}</td>` +
+    `<td class="num"><b>${R(c.panel)}</b></td>` +
     `<td class="num ${gapCls(c.panel, c.real)}"><b>${R(c.real)}</b></td>`;
 
   for (const r of d.rows) {
