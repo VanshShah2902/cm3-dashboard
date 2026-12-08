@@ -65,6 +65,29 @@ def haversine(lat, lon, arr):
 
 def classify_campaign_state(name):
     t = name.lower()
+
+    # A Milk Tea campaign named for an NCR sub-region -- "MT NCR UP",
+    # "MT NCR HR" -- targets the NCR districts of that state, not the state
+    # itself, so its spend belongs to Delhi NCR.
+    #
+    # This has to come before CAMPAIGN_STATE_PATTERNS because that list is
+    # first-match-wins and tests UP before NCR: "MT NCR UP Camp 1" hit
+    # \bup\b and was filed under Uttar Pradesh. Meanwhile the orders those
+    # campaigns produce are already moved into NCR by NCR_UP_DISTRICTS in
+    # process_orders(), so NCR was credited with revenue it had not paid
+    # for and UP carried spend that earned nothing -- both CPTs wrong, in
+    # opposite directions. Measured on 2026-12-08: 8 campaigns across all
+    # six accounts, Rs 5,711 of spend over seven days.
+    #
+    # "MT NCR HR" happened to land on NCR already, but only because no
+    # Haryana pattern exists in the list; adding one would have broken it
+    # silently. This makes it correct by rule instead of by accident.
+    #
+    # Milk Tea only. Arjuna Tea keeps the old behaviour -- "NCR UP Camp 1
+    # IG6 ABO F" on Jaadu Diet stays in UP, deliberately.
+    if re.search(r'\bncr\b', t) and classify_campaign_kind(name) == 'milk':
+        return 'NCR'
+
     for pat, st in CAMPAIGN_STATE_PATTERNS:
         if re.search(pat, t):
             return st
