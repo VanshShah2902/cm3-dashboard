@@ -14,6 +14,14 @@ SHOPIFY_STORES = [
         'name': 'Jaadu Diet', 'short': 'JD',
         'domain': os.getenv('SHOPIFY_STORE_DOMAIN', 'jaadudiet.myshopify.com'),
         'token': os.getenv('SHOPIFY_ACCESS_TOKEN', ''),
+        # Shopify's rate limit is per app per store, so a second custom app on
+        # the same store gets its own independent bucket. Add more tokens here
+        # and calls spread across them, failing over the moment one throttles.
+        'tokens': [t for t in (
+            os.getenv('SHOPIFY_ACCESS_TOKEN', ''),
+            os.getenv('SHOPIFY_ACCESS_TOKEN_2', ''),
+            os.getenv('SHOPIFY_ACCESS_TOKEN_3', ''),
+        ) if t],
         'client_id': '', 'client_secret': '',
     },
     {

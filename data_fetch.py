@@ -1,10 +1,123 @@
 """Fetch spend from Meta API and orders from Shopify API."""
+import threading
 import time
 import requests
 from datetime import datetime, timedelta
 from config import ACCOUNTS, META_API_BASE, SHOPIFY_STORE, SHOPIFY_TOKEN, SHOPIFY_STORES
 
 _token_cache = {}
+
+# Shopify allows 2 calls/sec per app per store (a 40-call leaky bucket). Past
+# that it answers 429 with a JSON body carrying no 'orders' key. That body used
+# to be read as "this store had no orders", so a throttled fetch was drawn on
+# the dashboard as real zeros. A failure must never look like an empty store.
+#
+# Two defences: spread calls over every app configured for the store and fail
+# over the instant one throttles, and check the status code on every response.
+
+
+class ShopifyFetchError(RuntimeError):
+    """A Shopify request failed. Never treat this as 'no orders'."""
+
+
+class ShopifyNotConfigured(RuntimeError):
+    """A store has no credentials, so it is deliberately not fetched."""
+
+
+_RETRY_STATUS = {500, 502, 503, 504}
+_MAX_ATTEMPTS = 5
+
+_rr = {}
+_rr_lock = threading.Lock()
+
+
+def _next_token(store_name, n):
+    """Round-robin start index, so load spreads evenly across the apps."""
+    with _rr_lock:
+        i = _rr.get(store_name, 0) % n
+        _rr[store_name] = (i + 1) % n
+        return i
+
+
+def _call_limit(resp):
+    """(used, limit) from Shopify's bucket header, or (0, 0)."""
+    try:
+        used, limit = resp.headers.get('X-Shopify-Shop-Api-Call-Limit', '').split('/')
+        return int(used), int(limit)
+    except Exception:
+        return 0, 0
+
+
+def _shopify_get(url, params, store_name, tokens):
+    """GET from Shopify, rotating apps and retrying throttles.
+
+    Returns (parsed_json, response). Raises ShopifyFetchError rather than
+    returning empty, so a failed call can never pass for a store with no
+    orders.
+    """
+    delay = 1.0
+    last = 'no attempt made'
+    n = len(tokens)
+    start = _next_token(store_name, n)
+
+    for attempt in range(1, _MAX_ATTEMPTS + 1):
+        for off in range(n):
+            slot = (start + off) % n
+            try:
+                resp = requests.get(
+                    url,
+                    headers={'X-Shopify-Access-Token': tokens[slot]},
+                    params=params, timeout=60)
+            except Exception as e:
+                last = f'request failed: {e}'
+                continue
+
+            if resp.status_code == 200:
+                try:
+                    data = resp.json()
+                except ValueError:
+                    last = 'HTTP 200 with a body that is not JSON'
+                    continue
+                used, limit = _call_limit(resp)
+                if limit and used >= limit * 0.8:
+                    # Nearly full. Let it drain rather than wait for the 429.
+                    time.sleep(0.5)
+                return data, resp
+
+            if resp.status_code == 429:
+                last = 'HTTP 429 (rate limited)'
+                if n > 1:
+                    print(f"  Shopify {store_name}: app {slot + 1} throttled, "
+                          f"failing over to the next app")
+                continue
+
+            if resp.status_code in _RETRY_STATUS:
+                last = f'HTTP {resp.status_code}'
+                break
+
+            # 401/402/403/404: another app or another wait will not help.
+            raise ShopifyFetchError(
+                f'Shopify {store_name}: HTTP {resp.status_code} - {resp.text[:200]}')
+
+        if attempt == _MAX_ATTEMPTS:
+            break
+        print(f"  Shopify {store_name}: {last}, retrying in {delay:.0f}s "
+              f"(attempt {attempt}/{_MAX_ATTEMPTS})")
+        time.sleep(delay)
+        delay = min(delay * 2, 16)
+
+    raise ShopifyFetchError(
+        f'Shopify {store_name}: {last} after {_MAX_ATTEMPTS} attempts '
+        f'across {n} app(s)')
+
+
+def _store_tokens(store):
+    """Every usable access token for a store, newest config first."""
+    tokens = [t for t in store.get('tokens', []) if t]
+    if tokens:
+        return tokens
+    single = _get_shopify_token(store)
+    return [single] if single else []
 
 def _get_shopify_token(store):
     """Get access token for a Shopify store. Uses static token or client credentials grant."""
@@ -302,17 +415,15 @@ def _fetch_single_store_orders(store, date_str, end_date_str):
     """Fetch orders from a single Shopify store."""
     store_domain = store['domain']
     store_name = store['name']
-    store_token = _get_shopify_token(store)
+    tokens = _store_tokens(store)
 
-    if not store_token or not store_domain:
-        print(f"  Shopify {store_name}: credentials missing, skipping")
-        return []
+    if not tokens or not store_domain:
+        raise ShopifyNotConfigured(store_name)
 
     created_min = f"{date_str}T00:00:00+05:30"
     created_max = f"{end_date_str}T23:59:59+05:30"
 
     base_url = f"https://{store_domain}/admin/api/2024-01/orders.json"
-    headers = {'X-Shopify-Access-Token': store_token}
 
     store_orders = []
     params = {
@@ -325,12 +436,7 @@ def _fetch_single_store_orders(store, date_str, end_date_str):
     page = 0
     url = base_url
     while url:
-        try:
-            resp = requests.get(url, headers=headers, params=params if page == 0 else None, timeout=60)
-            data = resp.json()
-        except Exception as e:
-            print(f"  Shopify {store_name} fetch error: {e}")
-            break
+        data, resp = _shopify_get(url, params if page == 0 else None, store_name, tokens)
 
         orders = data.get('orders', [])
         if not orders:
@@ -393,9 +499,22 @@ def fetch_shopify_orders(date_str, end_date_str=None):
         end_date_str = date_str
 
     all_orders = []
+    fetched, skipped = [], []
     for store in SHOPIFY_STORES:
-        orders = _fetch_single_store_orders(store, date_str, end_date_str)
-        all_orders.extend(orders)
+        try:
+            all_orders.extend(_fetch_single_store_orders(store, date_str, end_date_str))
+            fetched.append(store['name'])
+        except ShopifyNotConfigured as e:
+            # No credentials at all: this store is deliberately not wired up.
+            skipped.append(str(e))
 
-    print(f"  Shopify total: {len(all_orders)} line items from {len(SHOPIFY_STORES)} stores")
+    if skipped:
+        print(f"  Shopify: no credentials for {', '.join(skipped)}, skipped")
+
+    if not fetched:
+        # Every store unreachable means a broken config, not a quiet day.
+        raise ShopifyFetchError(
+            'Shopify: no store could be fetched; check the access tokens')
+
+    print(f"  Shopify total: {len(all_orders)} line items from {len(fetched)} stores")
     return all_orders

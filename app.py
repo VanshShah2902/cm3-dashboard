@@ -21,6 +21,11 @@ app = Flask(__name__)
 _cache = {}
 _cache_lock = threading.Lock()
 
+# Caching is off: every request gets live Meta and Shopify figures. The dicts
+# stay so that single-flight can hand a waiting caller the result of the fetch
+# it waited on, which is not the same as reuse -- see _fresh_for() below.
+CACHE_TTL = 0
+
 def _ist_now():
     from datetime import timezone
     return datetime.now(timezone(timedelta(hours=5, minutes=30)))
@@ -37,7 +42,7 @@ def _run_cm3(date_str=None):
     today_df = shared['today_df']
 
     print(f"[CM3] Fetching yesterday orders for {yest_str}...")
-    yest_orders = fetch_shopify_orders(yest_str)
+    yest_orders = _get_orders(yest_str)
     yest_df = process_orders(yest_orders, campaigns, yest_str)
     print(f"[CM3] Yesterday matched: {len(yest_df)}")
 
@@ -48,23 +53,83 @@ def _run_cm3(date_str=None):
 _shared = {}
 _shared_lock = threading.Lock()
 
+# Holding the lock only around the dict let every concurrent caller miss and
+# start its own pass. Four overlapping passes in 35 seconds blew Shopify's
+# 2-calls/sec bucket, and the 429s came back as a screen of zeros. Now one
+# fetch at a time per key, and whoever waited takes its result.
+_inflight = {}
+_inflight_lock = threading.Lock()
+
+
+def _flight(key):
+    """One lock per key, so only one fetch for that key runs at a time."""
+    with _inflight_lock:
+        lk = _inflight.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _inflight[key] = lk
+        return lk
+
+
+def _generation(store, lock, key):
+    """How many fetches for this key have completed so far."""
+    with lock:
+        done = store.get(key)
+    return done['gen'] if done else 0
+
+
+def _fetched_since(store, lock, key, gen_on_arrival):
+    """A result that finished after this caller arrived, or None.
+
+    This is deduplication, not caching. The figures finished downloading after
+    the request came in, so they are exactly what a fetch started now would
+    return; a caller is never handed anything from before its own arrival. The
+    count is used rather than a timestamp because two calls in the same clock
+    tick are indistinguishable on Windows, which would quietly reuse data.
+    """
+    with lock:
+        done = store.get(key)
+    return done['data'] if done and done['gen'] > gen_on_arrival else None
+
+
+_orders = {}
+_orders_lock = threading.Lock()
+
+
+def _get_orders(date_str):
+    """Live Shopify orders for a date, with concurrent callers deduplicated."""
+    gen = _generation(_orders, _orders_lock, date_str)
+    with _flight(f'orders_{date_str}'):
+        shared = _fetched_since(_orders, _orders_lock, date_str, gen)
+        if shared is not None:
+            print(f"  Shopify {date_str}: taking the fetch that just finished")
+            return shared
+
+        data = fetch_shopify_orders(date_str)
+        with _orders_lock:
+            _orders[date_str] = {'data': data, 'gen': gen + 1}
+        return data
+
+
 def _get_shared_data(date_str):
     """Fetch spend + orders once, share between CM3 and Delta."""
-    with _shared_lock:
-        cached = _shared.get(date_str)
-        if cached and (time.time() - cached['ts']) < 90:
-            return cached['data']
+    gen = _generation(_shared, _shared_lock, date_str)
+    with _flight(f'shared_{date_str}'):
+        shared = _fetched_since(_shared, _shared_lock, date_str, gen)
+        if shared is not None:
+            print(f"[Shared] {date_str}: taking the fetch that just finished")
+            return shared
 
-    print(f"[Shared] Fetching spend + orders for {date_str}...")
-    spend = fetch_meta_spend(date_str)
-    campaigns = build_campaign_dict(spend)
-    today_orders = fetch_shopify_orders(date_str)
-    today_df = process_orders(today_orders, campaigns, date_str)
-    data = {'spend': spend, 'campaigns': campaigns, 'today_orders': today_orders, 'today_df': today_df}
+        print(f"[Shared] Fetching spend + orders for {date_str}...")
+        spend = fetch_meta_spend(date_str)
+        campaigns = build_campaign_dict(spend)
+        today_orders = _get_orders(date_str)
+        today_df = process_orders(today_orders, campaigns, date_str)
+        data = {'spend': spend, 'campaigns': campaigns, 'today_orders': today_orders, 'today_df': today_df}
 
-    with _shared_lock:
-        _shared[date_str] = {'data': data, 'ts': time.time()}
-    return data
+        with _shared_lock:
+            _shared[date_str] = {'data': data, 'gen': gen + 1}
+        return data
 
 
 def _run_delta(date_str=None, shared=None):
@@ -95,7 +160,7 @@ def get_cm3(date_str=None, fresh=False):
     if not fresh:
         with _cache_lock:
             cached = _cache.get(date_str)
-            if cached and (time.time() - cached['ts']) < 90:
+            if cached and (time.time() - cached['ts']) < CACHE_TTL:
                 return cached['data']
 
     data = _run_cm3(date_str)
@@ -117,7 +182,7 @@ def get_delta(date_str=None, fresh=False):
     if not fresh:
         with _cache_lock:
             cached = _cache.get(cache_key)
-            if cached and (time.time() - cached['ts']) < 300:
+            if cached and (time.time() - cached['ts']) < CACHE_TTL:
                 return cached['data']
 
     data = _run_delta(date_str)
@@ -148,7 +213,7 @@ def _account_day(date_str):
     """
     with _acct_lock:
         hit = _acct_days.get(date_str)
-        if hit and (time.time() - hit['ts']) < 90:
+        if hit and (time.time() - hit['ts']) < CACHE_TTL:
             return hit['data']
 
     from config import CM3_TO_SHORT
@@ -254,7 +319,7 @@ def get_cvr(dates=None, fresh=False):
     if not fresh:
         with _cache_lock:
             cached = _cache.get(cache_key)
-            if cached and (time.time() - cached['ts']) < 90:
+            if cached and (time.time() - cached['ts']) < CACHE_TTL:
                 return cached['data']
 
     data = _run_cvr(dates)
@@ -365,7 +430,7 @@ def get_cpt(dates=None, fresh=False):
     if not fresh:
         with _cache_lock:
             cached = _cache.get(cache_key)
-            if cached and (time.time() - cached['ts']) < 90:
+            if cached and (time.time() - cached['ts']) < CACHE_TTL:
                 return cached['data']
 
     data = _run_cpt(dates)
@@ -1477,7 +1542,7 @@ def api_top20():
     if not fresh:
         with _cache_lock:
             cached = _cache.get(cache_key)
-            if cached and (time.time() - cached['ts']) < 90:
+            if cached and (time.time() - cached['ts']) < CACHE_TTL:
                 return jsonify(cached['data'])
 
     try:
