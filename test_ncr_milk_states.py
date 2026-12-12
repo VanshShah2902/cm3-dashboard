@@ -18,8 +18,12 @@ accounts, Rs 5,711.23 of spend over seven days.
 has no Haryana rule -- it fell through to the `ncr` alternative. That is an
 accident, not a decision, so test_hr_survives_a_haryana_pattern() pins it.
 
-The rule is Milk Tea only. Arjuna Tea keeps the old behaviour, which is why
-"NCR UP Camp 1 IG6 ABO F" on Jaadu Diet must still report UP.
+The rule WAS Milk Tea only, and Arjuna Tea kept the old behaviour. That
+split ended on 2026-12-12: a campaign naming Delhi or NCR is a Delhi buy
+whatever it sells, so "NCR UP Camp 1 IG6 ABO F" on Jaadu Diet now reports
+NCR like its Milk Tea namesakes. The same change moved 26 Arjuna Tea
+"Delhi-UP" / "Delhi (UP)" campaigns out of UP, Rs 3,445 of weekly spend,
+whose orders had always been counted in NCR by shipping pincode.
 
 Every campaign name below is real, taken from the live accounts.
 """
@@ -70,12 +74,44 @@ def test_milk_ncr_campaigns_report_ncr():
         check(nm, classify_campaign_state(nm), 'NCR')
 
 
-def test_arjuna_ncr_up_still_reports_up():
-    print("Arjuna Tea keeps the old behaviour")
-    # Jaadu Diet, Rs 1,351.93 over seven days. No MT marker, so the NCR
-    # override must not touch it.
+def test_arjuna_ncr_up_now_reports_ncr():
+    print("Arjuna Tea follows the same rule as Milk Tea")
+    # Jaadu Diet. This used to assert UP, deliberately -- the NCR rule was
+    # scoped to Milk Tea when it was written. Mohit's call on 2026-12-12
+    # was that "NCR UP" means the NCR districts of UP whatever the
+    # product, which is also where own_group() has always put the orders.
     check('NCR UP Camp 1 IG6 ABO F',
-          classify_campaign_state('NCR UP Camp 1 IG6 ABO F'), 'UP')
+          classify_campaign_state('NCR UP Camp 1 IG6 ABO F'), 'NCR')
+
+
+def test_arjuna_delhi_beats_up():
+    print("A Delhi campaign is a Delhi buy, even when the name says UP too")
+    # All real, all Arjuna Tea, all previously filed under UP because
+    # CAMPAIGN_STATE_PATTERNS is first-match-wins and tests up before
+    # delhi. 26 campaigns, Rs 3,445 over seven days on 2026-12-12.
+    for nm in ('AT Delhi-UP Camp 1 16 ABO',
+               'AT Delhi (UP) Camp 71 IG 16 CPT',
+               'AT DELHI (UP) Camp 2 IG 3D ABO',
+               'AT Delhi - UP  State Camp 62 IG 3D Arjuna Tea CPT ABO',
+               'AT Delhi(hr+up) Camp 1 16+18 CBO',
+               'Delhi UP Camp 11 ABO IG 6 CPT',
+               'Delhi (UP) Camp 23  Static ABO 16'):
+        check(nm, classify_campaign_state(nm), 'NCR')
+
+
+def test_ncr_needs_a_word_boundary():
+    print("'ncr' must not match inside an ordinary word")
+    # The pattern was an unanchored `ncr`, which matches the "ncr" inside
+    # "Increase". This real campaign only escaped being filed as Delhi
+    # because MH is tested earlier in the list; a campaign saying
+    # "increase" with no earlier state match would have landed in Delhi
+    # with nothing to show it had.
+    check('MH State Camp 4 IG5+18 Arjuna Tea 1-1-1 No Budget Increase',
+          classify_campaign_state(
+              'MH State Camp 4 IG5+18 Arjuna Tea 1-1-1 No Budget Increase'),
+          'MH')
+    check('AT Increase Reach Camp 1',
+          classify_campaign_state('AT Increase Reach Camp 1'), 'NCR')
 
 
 def test_hr_survives_a_haryana_pattern():
@@ -118,7 +154,9 @@ def test_fa3_still_files_by_bracket():
 
 def main():
     for fn in (test_milk_ncr_campaigns_report_ncr,
-               test_arjuna_ncr_up_still_reports_up,
+               test_arjuna_ncr_up_now_reports_ncr,
+        test_arjuna_delhi_beats_up,
+        test_ncr_needs_a_word_boundary,
                test_hr_survives_a_haryana_pattern,
                test_non_ncr_campaigns_are_untouched,
                test_fa3_still_files_by_bracket):

@@ -63,31 +63,34 @@ def haversine(lat, lon, arr):
     return 6371 * 2 * np.arcsin(np.sqrt(a))
 
 
+# A campaign naming Delhi or NCR is a Delhi buy, whatever else the name
+# mentions and whatever product it sells. Checked BEFORE
+# CAMPAIGN_STATE_PATTERNS because that list is first-match-wins and tests
+# UP (\bup\b) before Delhi: every "Delhi-UP", "Delhi (UP)" and
+# "Delhi(hr+up)" campaign matched UP and was filed there -- 26 campaigns
+# and Rs 3,445 of spend over seven days on 2026-12-12, 22% of everything
+# UP appeared to be spending.
+#
+# The orders from those campaigns were never in UP. own_group() reads the
+# shipping pincode and maps the NCR districts of UP -- Ghaziabad, Gautam
+# Buddha Nagar, Meerut and the rest -- to NCR for every product. So Delhi
+# earned the revenue while UP carried the cost: UP looked expensive, Delhi
+# looked cheap, and neither CPT was real. This is the same fault that was
+# fixed for Milk Tea on 2026-12-08; it was left in place for Arjuna Tea
+# then, and this extends the rule to both.
+#
+# \bncr\b, not ncr. Unanchored it matches inside ordinary words: "MH State
+# Camp 4 ... No Budget Increase" contains "in-CR-ease" and only escaped
+# being filed as Delhi because MH is tested earlier in the list. Any
+# campaign saying "increase" without an earlier state match would have
+# landed in Delhi silently.
+_DELHI_RX = re.compile(r'delhi|\bdl\b|\bncr\b')
+
+
 def classify_campaign_state(name):
     t = name.lower()
-
-    # A Milk Tea campaign named for an NCR sub-region -- "MT NCR UP",
-    # "MT NCR HR" -- targets the NCR districts of that state, not the state
-    # itself, so its spend belongs to Delhi NCR.
-    #
-    # This has to come before CAMPAIGN_STATE_PATTERNS because that list is
-    # first-match-wins and tests UP before NCR: "MT NCR UP Camp 1" hit
-    # \bup\b and was filed under Uttar Pradesh. Meanwhile the orders those
-    # campaigns produce are already moved into NCR by NCR_UP_DISTRICTS in
-    # process_orders(), so NCR was credited with revenue it had not paid
-    # for and UP carried spend that earned nothing -- both CPTs wrong, in
-    # opposite directions. Measured on 2026-12-08: 8 campaigns across all
-    # six accounts, Rs 5,711 of spend over seven days.
-    #
-    # "MT NCR HR" happened to land on NCR already, but only because no
-    # Haryana pattern exists in the list; adding one would have broken it
-    # silently. This makes it correct by rule instead of by accident.
-    #
-    # Milk Tea only. Arjuna Tea keeps the old behaviour -- "NCR UP Camp 1
-    # IG6 ABO F" on Jaadu Diet stays in UP, deliberately.
-    if re.search(r'\bncr\b', t) and classify_campaign_kind(name) == 'milk':
+    if _DELHI_RX.search(t):
         return 'NCR'
-
     for pat, st in CAMPAIGN_STATE_PATTERNS:
         if re.search(pat, t):
             return st
