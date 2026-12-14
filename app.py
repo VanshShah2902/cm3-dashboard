@@ -752,11 +752,9 @@ function pm(n, cls) {
   return `<span class="${n < 0 ? 'pnl-neg' : 'pnl-pos'}">${v}</span>`;
 }
 
-// Both products at once: Arjuna Tea on the left, Milk Tea on the right.
-// They share a date and an account filter because the question being
-// asked is always "how did the business do", not "how did one product
-// do" -- and seeing one without the other is how a profitable product
-// hides an unprofitable one.
+// One product at a time, chosen from a filter. Two tables side by side
+// meant thirteen columns twice and constant horizontal scrolling; the
+// filter keeps the sheet's own layout readable at its real width.
 function pnlTable(d, title) {
   if (!d || d.error) {
     return `<div class="pnl-warn">${title}: ${(d && d.error) || 'no data'}</div>`;
@@ -767,7 +765,7 @@ function pnlTable(d, title) {
 
   let h = '<div class="pnl-wrap"><table class="pnl">';
   h += `<thead>
-    <tr><th class="pnl-title" colspan="${span}">${title.toUpperCase()}</th></tr>
+    <tr><th class="pnl-title" colspan="${span}">DAILY CM3 TRACKER &mdash; ${title.toUpperCase()}</th></tr>
     <tr><th class="pnl-band-manual" colspan="5">ENTER MANUALLY EVERY DAY</th>
         <th class="pnl-band-auto" colspan="${span - 5}">AUTO-CALCULATED &mdash; DO NOT TYPE HERE</th></tr>
     <tr>${cols.map(c => `<th class="pnl-h-${c.kind === 'cm3' ? 'cm3' : c.kind === 'acc' ? 'acc' : c.kind}">${
@@ -814,7 +812,7 @@ async function loadPnl() {
       return;
     }
   }
-  // Outside the fetch block on purpose. revealPnlTabIfAvailable() now
+  // Outside the fetch block on purpose. revealPnlTabIfAvailable()
   // populates pnlBounds at page load, so by the time anyone opens the tab
   // the block above is skipped -- and with the date defaults inside it,
   // pnlFrom stayed empty and the request went out with no `from`, which
@@ -832,18 +830,15 @@ async function loadPnl() {
   el.innerHTML = '<div class="loading"><div class="spinner"></div>' +
     '<div class="loading-text">Building CM3 P&amp;L&hellip;</div></div>';
 
-  const base = { from: pnlFrom, to: pnlTo };
-  if (pnlAcc) base.account = pnlAcc;
-  let at, mt;
+  const q = new URLSearchParams({ from: pnlFrom, to: pnlTo, product: pnlProduct });
+  if (pnlAcc) q.set('account', pnlAcc);
+  let d;
   try {
-    // Both products in parallel: they are independent queries and waiting
-    // on them one after the other doubles the time for no reason.
-    [at, mt] = await Promise.all(
-      ['Arjuna Tea', 'Milk Tea'].map(p =>
-        fetch('/api/cm3/pnl?' + new URLSearchParams({ ...base, product: p }))
-          .then(r => r.json())));
-  } catch (e) { at = { error: e.message }; mt = { error: e.message }; }
+    const r = await fetch('/api/cm3/pnl?' + q);
+    d = await r.json();
+  } catch (e) { d = { error: e.message }; }
   if (stale(seq)) return;
+  if (d.error) { el.innerHTML = `<div class="pnl-warn">${d.error}</div>`; return; }
 
   const accs = pnlBounds.accounts || [];
   let h = '<div class="pnl-bar">' +
@@ -853,6 +848,10 @@ async function loadPnl() {
     `<div><label>To</label><input type="date" value="${pnlTo}"
       min="${pnlBounds.min || ''}" max="${pnlBounds.max || ''}"
       onchange="pnlTo=this.value; loadPnl()"></div>` +
+    `<div><label>Product</label><select onchange="pnlProduct=this.value; loadPnl()">
+      ${['Arjuna Tea', 'Milk Tea'].map(p =>
+        `<option ${p === pnlProduct ? 'selected' : ''}>${p}</option>`).join('')}
+    </select></div>` +
     `<div><label>Account</label><select onchange="pnlAcc=this.value; loadPnl()">
       <option value="">all</option>
       ${accs.map(a => `<option ${a === pnlAcc ? 'selected' : ''}>${a}</option>`).join('')}
@@ -861,46 +860,20 @@ async function loadPnl() {
        style="text-decoration:none;display:inline-block">Rate config</a></div>` +
     '</div>';
 
-  const missing = [...new Set([...(at.missing_rates || []), ...(mt.missing_rates || [])])];
-  if (missing.length) {
-    h += `<div class="pnl-warn"><strong>${missing.join(', ')}</strong>
+  if (d.missing_rates && d.missing_rates.length) {
+    h += `<div class="pnl-warn"><strong>${d.missing_rates.join(', ')}</strong>
       has no rate for this period, so Total Costs and CM3 are not calculated
       for the days that need it. They show &ldquo;rate not set&rdquo; rather
       than a partial total, which would read far better than reality.
       <a href="/cm3-config" style="color:inherit">Set it in Rate config</a>.</div>`;
   }
 
-  // Combined line first: the business figure, before either product's.
-  const sum = (a, b, k) => {
-    const x = (a.grand || {})[k], y = (b.grand || {})[k];
-    return (x == null || y == null) ? null : x + y;
-  };
-  const both = {
-    units: sum(at, mt, 'units'), gross: sum(at, mt, 'gross'),
-    cogs: sum(at, mt, 'cogs'), cpu_gst: sum(at, mt, 'cpu_gst'),
-    net_revenue: sum(at, mt, 'net_revenue'), cm3: sum(at, mt, 'cm3'),
-  };
-  h += '<div class="stats-bar" style="border-radius:8px;margin-bottom:12px">' +
-    `<div class="stat"><div class="sl">Units (AT+MT)</div><div class="sv">${pm(both.units)}</div></div>` +
-    `<div class="stat"><div class="sl">Gross Revenue</div><div class="sv">${pm(both.gross)}</div></div>` +
-    `<div class="stat"><div class="sl">Net Revenue</div><div class="sv">${pm(both.net_revenue)}</div></div>` +
-    `<div class="stat"><div class="sl">Spend +GST</div><div class="sv">${pm(both.cpu_gst)}</div></div>` +
-    `<div class="stat"><div class="sl">Combined CM3</div><div class="sv">${pm(both.cm3, true)}</div></div>` +
-    '</div>';
-
-  // Side by side on a wide screen, stacked on a narrow one. Thirteen
-  // columns each is a lot, so each table scrolls inside its own half
-  // rather than pushing the page sideways.
-  h += '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">' +
-       `<div style="flex:1;min-width:460px">${pnlTable(at, 'Arjuna Tea')}</div>` +
-       `<div style="flex:1;min-width:460px">${pnlTable(mt, 'Milk Tea')}</div>` +
-       '</div>';
-
-  h += `<div class="pnl-note">${(at.row_count || 0) + (mt.row_count || 0)} rows.
+  h += pnlTable(d, pnlProduct);
+  h += `<div class="pnl-note">${d.row_count || 0} rows.
     &#10033; marks a frozen row &mdash; imported from the sheet and reported
     exactly as it stood. From 1 December both products are written live from
-    Shopify orders and Meta spend on every refresh, so a day fills in as its
-    orders arrive.</div>`;
+    Shopify orders and Meta spend on every refresh, and a nightly job
+    re-settles the days that have just closed.</div>`;
   el.innerHTML = h;
 }
 
