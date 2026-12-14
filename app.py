@@ -47,6 +47,22 @@ def _run_cm3(date_str=None):
     print(f"[CM3] Yesterday matched: {len(yest_df)}")
 
     tables = build_tables(today_df, yest_df, spend, campaigns, date_str, yest_str)
+
+    # Store what the engine just computed, for both products. This is the
+    # only place the CM3 P&L gets today's numbers: before it existed the
+    # table held nothing but the one-off workbook import, so the P&L could
+    # show history and never the day you were looking at.
+    #
+    # Costs one database round trip and no extra Meta or Shopify calls --
+    # the figures are already in hand. Deliberately swallowed inside
+    # write_day(): a page that renders without having stored its history
+    # is a far better failure than a page that 500s.
+    try:
+        from cm3_live import write_day
+        write_day(date_str, tables, log=print)
+    except Exception as e:
+        print(f"[CM3 live] writer unavailable: {e}")
+
     return tables
 
 
@@ -544,6 +560,55 @@ tfoot td.num { text-align: right; }
 
 /* Tabs */
 .tabs { display: flex; gap: 4px; margin-bottom: 20px; background: var(--bg2); padding: 4px; border-radius: 10px; border: 1px solid var(--border); }
+/* ── CM3 P&L: the sheet's own colour language ─────────────────────────
+   Yellow = you type it, blue = calculated, green = CM3. Reproduced from
+   the workbook deliberately: anyone who reads the spreadsheet should be
+   able to read this without relearning which columns are inputs. Tuned
+   for both themes rather than copied as literal hex, so the dark theme
+   stays legible. */
+.pnl-wrap { overflow-x: auto; }
+table.pnl { border-collapse: collapse; font-size: .78rem; width: 100%; }
+table.pnl th, table.pnl td { padding: 5px 9px; white-space: nowrap;
+  border: 1px solid var(--border); text-align: right; }
+table.pnl th { font-weight: 700; font-size: .68rem; text-align: center;
+  position: sticky; top: 0; z-index: 2; }
+table.pnl td.t { text-align: left; }
+.pnl-title { background: #1e7a34; color: #fff; font-weight: 800;
+  letter-spacing: .04em; text-align: center !important; font-size: .82rem; }
+.pnl-band-manual { background: #fdf3c8; color: #6b5300; font-weight: 700;
+  text-align: center !important; }
+.pnl-band-auto { background: #1f5fa8; color: #fff; font-weight: 700;
+  text-align: center !important; }
+.pnl-h-manual { background: #fdf3c8; color: #6b5300; }
+.pnl-h-auto   { background: #2a6fc0; color: #fff; }
+.pnl-h-cm3    { background: #1e7a34; color: #fff; }
+.pnl-h-acc    { background: #2a6fc0; color: #fff; }
+td.c-manual { background: rgba(253,243,200,.55); color: #5a4800; }
+td.c-cm3    { background: rgba(30,122,52,.12); font-weight: 700; }
+td.c-acc    { background: rgba(42,111,192,.10); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --pnl-manual-bg: rgba(251,191,36,.13); --pnl-manual-fg: #fcd34d; } }
+:root { --pnl-manual-bg: rgba(253,243,200,.55); --pnl-manual-fg: #5a4800; }
+:root[data-theme="dark"] { --pnl-manual-bg: rgba(251,191,36,.13);
+  --pnl-manual-fg: #fcd34d; }
+td.c-manual { background: var(--pnl-manual-bg); color: var(--pnl-manual-fg); }
+tr.pnl-total td { background: var(--bg3); font-weight: 800;
+  border-top: 2px solid var(--fg2); }
+tr.pnl-grand td { background: var(--bg3); font-weight: 800;
+  border-top: 3px solid var(--accent); font-size: .82rem; }
+tr.pnl-frozen td.t:first-child::after { content: ' \2731'; color: var(--fg2);
+  font-size: .62rem; }
+.pnl-neg { color: var(--red); }
+.pnl-pos { color: var(--green); }
+.pnl-unset { color: var(--yellow); font-style: italic; font-size: .72rem; }
+.pnl-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end;
+  margin-bottom: 12px; }
+.pnl-bar label { display: block; font-size: .63rem; text-transform: uppercase;
+  letter-spacing: .05em; color: var(--fg2); margin-bottom: 3px; }
+.pnl-note { font-size: .72rem; color: var(--fg2); margin-top: 10px; }
+.pnl-warn { background: rgba(217,119,6,.12); border: 1px solid var(--yellow);
+  color: var(--yellow); padding: 9px 12px; border-radius: 8px;
+  font-size: .78rem; margin-bottom: 12px; }
 .tab { flex: 1; padding: 10px 16px; border: none; background: transparent; color: var(--fg2); font-size: 0.85rem; font-weight: 600; border-radius: 8px; cursor: pointer; transition: all 0.2s; }
 .tab.active { background: var(--accent); color: #fff; }
 .tab:not(.active):hover { background: var(--bg3); color: var(--fg); }
@@ -600,6 +665,8 @@ tfoot td.num { text-align: right; }
     <button class="tab" id="tabCvr" onclick="switchTab('cvr')">CVR</button>
     <button class="tab" id="tabCpt" onclick="switchTab('cpt')">CPTs</button>
     <button class="tab" id="tabTop20" onclick="switchTab('top20')">Top 20</button>
+    <button class="tab" id="tabPnl" onclick="switchTab('pnl')"
+            style="display:none">CM3 P&amp;L</button>
   </div>
   <div id="content">
     <div class="loading">
@@ -626,6 +693,7 @@ function switchTab(tab) {
   document.getElementById('tabCvr').classList.toggle('active', tab === 'cvr');
   document.getElementById('tabCpt').classList.toggle('active', tab === 'cpt');
   document.getElementById('tabTop20').classList.toggle('active', tab === 'top20');
+  document.getElementById('tabPnl').classList.toggle('active', tab === 'pnl');
   loadCurrent();
 }
 
@@ -643,7 +711,203 @@ async function loadCurrent() {
   else if (currentTab === 'cvr') await loadCvr();
   else if (currentTab === 'cpt') await loadCpt();
   else if (currentTab === 'top20') await loadTop20();
+  else if (currentTab === 'pnl') await loadPnl();
   isFresh = false;
+}
+
+// ── CM3 P&L ───────────────────────────────────────────────────────────
+// The sheet's thirteen columns, in the sheet's order, with the sheet's
+// colour language: yellow is typed, blue is calculated, green is CM3.
+// Deliberately identical so nobody has to relearn the layout.
+//
+// A row whose rate is missing shows "rate not set" in the affected cells
+// instead of a number, and its day TOTAL goes unknown too. Summing only
+// the rows that happen to have a value would under-report cost and make
+// CM3 look better than it is.
+let pnlFrom = '', pnlTo = '', pnlAcc = '', pnlProduct = 'Arjuna Tea';
+let pnlBounds = null;
+
+// The tab stays hidden until the server can actually serve it. The P&L
+// needs Postgres, and this dashboard has run without one: shipping a
+// visible button that 503s on click would be worse than not shipping the
+// tab at all. One cheap call on load decides it, so the code can land
+// before the database exists and light up by itself when it does.
+async function revealPnlTabIfAvailable() {
+  try {
+    const r = await fetch('/api/cm3/range');
+    if (!r.ok) return;
+    const d = await r.json();
+    if (d && !d.error && d.min) {
+      document.getElementById('tabPnl').style.display = '';
+      pnlBounds = d;
+    }
+  } catch (e) { /* no database: leave the tab hidden */ }
+}
+
+const R0 = n => n == null ? null : Math.round(n);
+function pm(n, cls) {
+  if (n == null) return '<span class="pnl-unset">rate not set</span>';
+  const v = Math.round(n).toLocaleString('en-IN');
+  if (!cls) return v;
+  return `<span class="${n < 0 ? 'pnl-neg' : 'pnl-pos'}">${v}</span>`;
+}
+
+// Both products at once: Arjuna Tea on the left, Milk Tea on the right.
+// They share a date and an account filter because the question being
+// asked is always "how did the business do", not "how did one product
+// do" -- and seeing one without the other is how a profitable product
+// hides an unprofitable one.
+function pnlTable(d, title) {
+  if (!d || d.error) {
+    return `<div class="pnl-warn">${title}: ${(d && d.error) || 'no data'}</div>`;
+  }
+  const cols = d.columns, span = cols.length;
+  const cellCls = k => k === 'cm3' ? 'c-cm3' : k === 'account' ? 'c-acc'
+    : ['units', 'cpu', 'gross'].includes(k) ? 'c-manual' : '';
+
+  let h = '<div class="pnl-wrap"><table class="pnl">';
+  h += `<thead>
+    <tr><th class="pnl-title" colspan="${span}">${title.toUpperCase()}</th></tr>
+    <tr><th class="pnl-band-manual" colspan="5">ENTER MANUALLY EVERY DAY</th>
+        <th class="pnl-band-auto" colspan="${span - 5}">AUTO-CALCULATED &mdash; DO NOT TYPE HERE</th></tr>
+    <tr>${cols.map(c => `<th class="pnl-h-${c.kind === 'cm3' ? 'cm3' : c.kind === 'acc' ? 'acc' : c.kind}">${
+      c.kind === 'cm3' ? '\u2605 ' + c.label : c.label}</th>`).join('')}</tr>
+  </thead><tbody>`;
+
+  if (!d.rows.length) {
+    h += `<tr><td class="t" colspan="${span}">No rows for this selection.</td></tr>`;
+  }
+  for (const r of d.rows) {
+    const cls = r.is_total ? 'pnl-total' : (r.frozen ? 'pnl-frozen' : '');
+    h += `<tr class="${cls}">`;
+    for (const c of cols) {
+      const k = c.key;
+      if (k === 'day') h += `<td class="t">${r.is_total ? r.day : fmtDay(r.day)}</td>`;
+      else if (k === 'state' || k === 'account') h += `<td class="t ${cellCls(k)}">${r[k] || ''}</td>`;
+      else h += `<td class="${cellCls(k)}">${k === 'cm3' ? pm(r[k], true) : pm(r[k])}</td>`;
+    }
+    h += '</tr>';
+  }
+  if (d.grand) {
+    h += '<tr class="pnl-grand">';
+    for (const c of cols) {
+      const k = c.key;
+      if (k === 'day') h += '<td class="t">GRAND TOTAL</td>';
+      else if (k === 'state' || k === 'account') h += '<td></td>';
+      else h += `<td class="${cellCls(k)}">${k === 'cm3' ? pm(d.grand[k], true) : pm(d.grand[k])}</td>`;
+    }
+    h += '</tr>';
+  }
+  return h + '</tbody></table></div>';
+}
+
+async function loadPnl() {
+  const el = document.getElementById('content');
+  const seq = newLoad();
+  if (!pnlBounds) {
+    try {
+      const r = await fetch('/api/cm3/range');
+      pnlBounds = await r.json();
+    } catch (e) { pnlBounds = {}; }
+    if (pnlBounds && pnlBounds.error) {
+      el.innerHTML = `<div class="pnl-warn">${pnlBounds.error}</div>`;
+      return;
+    }
+  }
+  // Outside the fetch block on purpose. revealPnlTabIfAvailable() now
+  // populates pnlBounds at page load, so by the time anyone opens the tab
+  // the block above is skipped -- and with the date defaults inside it,
+  // pnlFrom stayed empty and the request went out with no `from`, which
+  // the route rejects with "from is required".
+  if (!pnlFrom && pnlBounds && pnlBounds.max) {
+    pnlTo = pnlBounds.max;
+    pnlFrom = pnlTo;
+  }
+  if (!pnlFrom) {
+    el.innerHTML = '<div class="pnl-warn">No imported history yet. ' +
+      'Run the workbook import to populate cm3_daily.</div>';
+    return;
+  }
+  if (stale(seq)) return;
+  el.innerHTML = '<div class="loading"><div class="spinner"></div>' +
+    '<div class="loading-text">Building CM3 P&amp;L&hellip;</div></div>';
+
+  const base = { from: pnlFrom, to: pnlTo };
+  if (pnlAcc) base.account = pnlAcc;
+  let at, mt;
+  try {
+    // Both products in parallel: they are independent queries and waiting
+    // on them one after the other doubles the time for no reason.
+    [at, mt] = await Promise.all(
+      ['Arjuna Tea', 'Milk Tea'].map(p =>
+        fetch('/api/cm3/pnl?' + new URLSearchParams({ ...base, product: p }))
+          .then(r => r.json())));
+  } catch (e) { at = { error: e.message }; mt = { error: e.message }; }
+  if (stale(seq)) return;
+
+  const accs = pnlBounds.accounts || [];
+  let h = '<div class="pnl-bar">' +
+    `<div><label>From</label><input type="date" value="${pnlFrom}"
+      min="${pnlBounds.min || ''}" max="${pnlBounds.max || ''}"
+      onchange="pnlFrom=this.value; if(pnlTo<pnlFrom)pnlTo=pnlFrom; loadPnl()"></div>` +
+    `<div><label>To</label><input type="date" value="${pnlTo}"
+      min="${pnlBounds.min || ''}" max="${pnlBounds.max || ''}"
+      onchange="pnlTo=this.value; loadPnl()"></div>` +
+    `<div><label>Account</label><select onchange="pnlAcc=this.value; loadPnl()">
+      <option value="">all</option>
+      ${accs.map(a => `<option ${a === pnlAcc ? 'selected' : ''}>${a}</option>`).join('')}
+    </select></div>` +
+    `<div><label>&nbsp;</label><a href="/cm3-config" class="tab"
+       style="text-decoration:none;display:inline-block">Rate config</a></div>` +
+    '</div>';
+
+  const missing = [...new Set([...(at.missing_rates || []), ...(mt.missing_rates || [])])];
+  if (missing.length) {
+    h += `<div class="pnl-warn"><strong>${missing.join(', ')}</strong>
+      has no rate for this period, so Total Costs and CM3 are not calculated
+      for the days that need it. They show &ldquo;rate not set&rdquo; rather
+      than a partial total, which would read far better than reality.
+      <a href="/cm3-config" style="color:inherit">Set it in Rate config</a>.</div>`;
+  }
+
+  // Combined line first: the business figure, before either product's.
+  const sum = (a, b, k) => {
+    const x = (a.grand || {})[k], y = (b.grand || {})[k];
+    return (x == null || y == null) ? null : x + y;
+  };
+  const both = {
+    units: sum(at, mt, 'units'), gross: sum(at, mt, 'gross'),
+    cogs: sum(at, mt, 'cogs'), cpu_gst: sum(at, mt, 'cpu_gst'),
+    net_revenue: sum(at, mt, 'net_revenue'), cm3: sum(at, mt, 'cm3'),
+  };
+  h += '<div class="stats-bar" style="border-radius:8px;margin-bottom:12px">' +
+    `<div class="stat"><div class="sl">Units (AT+MT)</div><div class="sv">${pm(both.units)}</div></div>` +
+    `<div class="stat"><div class="sl">Gross Revenue</div><div class="sv">${pm(both.gross)}</div></div>` +
+    `<div class="stat"><div class="sl">Net Revenue</div><div class="sv">${pm(both.net_revenue)}</div></div>` +
+    `<div class="stat"><div class="sl">Spend +GST</div><div class="sv">${pm(both.cpu_gst)}</div></div>` +
+    `<div class="stat"><div class="sl">Combined CM3</div><div class="sv">${pm(both.cm3, true)}</div></div>` +
+    '</div>';
+
+  // Side by side on a wide screen, stacked on a narrow one. Thirteen
+  // columns each is a lot, so each table scrolls inside its own half
+  // rather than pushing the page sideways.
+  h += '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">' +
+       `<div style="flex:1;min-width:460px">${pnlTable(at, 'Arjuna Tea')}</div>` +
+       `<div style="flex:1;min-width:460px">${pnlTable(mt, 'Milk Tea')}</div>` +
+       '</div>';
+
+  h += `<div class="pnl-note">${(at.row_count || 0) + (mt.row_count || 0)} rows.
+    &#10033; marks a frozen row &mdash; imported from the sheet and reported
+    exactly as it stood. From 1 December both products are written live from
+    Shopify orders and Meta spend on every refresh, so a day fills in as its
+    orders arrive.</div>`;
+  el.innerHTML = h;
+}
+
+function fmtDay(iso) {
+  const [y, m, dd] = iso.split('-').map(Number);
+  const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  return `${dd} ${MON[m-1]}`;
 }
 
 function manualRefresh() {
@@ -1350,6 +1614,7 @@ function scheduleAutoRefresh() {
 document.getElementById('datePick').valueAsDate = new Date();
 loadCurrent();
 scheduleAutoRefresh();
+revealPnlTabIfAvailable();
 </script>
 </body>
 </html>'''
@@ -1617,6 +1882,27 @@ def api_top20():
         import traceback
         traceback.print_exc()
         return jsonify({'error': str(e)}), 500
+
+
+# ── CM3 rate config (spec docs/CM3_PROFIT_TRACKER_SPEC.html) ──────────
+# Registered as a blueprint on its own URLs. It adds nothing to the
+# existing routes and does not read DASHBOARD_HTML, so the dashboard the
+# team uses every day cannot break because of a change in cm3_routes.py.
+#
+# Registration itself is guarded: without psycopg2 or DATABASE_URL the
+# dashboard must still start and serve every existing tab, so a missing
+# database costs the config screen and nothing else.
+try:
+    from cm3_routes import bp as _cm3_bp
+    from cm3_config_page import CONFIG_HTML as _CM3_CONFIG_HTML
+
+    app.register_blueprint(_cm3_bp)
+
+    @app.route('/cm3-config')
+    def cm3_config_page():
+        return _CM3_CONFIG_HTML
+except Exception as _e:                      # pragma: no cover
+    print(f"CM3 config screen unavailable: {_e}")
 
 
 @app.route('/api/health')

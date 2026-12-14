@@ -5,3 +5,7 @@ numpy==1.26.4
 openpyxl==3.1.5
 python-dotenv==1.0.1
 gunicorn==22.0.0
+# Needed by cm3_db for the CM3 P&L / rate config. Without it the
+# blueprint import fails, the config and P&L routes never register, and
+# the tab stays hidden even when a database is attached.
+psycopg2-binary==2.9.9
